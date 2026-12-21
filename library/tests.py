@@ -1,4 +1,6 @@
 import errno
+import os
+import stat
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -298,9 +300,14 @@ class ScenePreviewTests(TestCase):
             self.assertEqual(self.chapter.preview_ms, 500)
             path = media.preview_path(self.tenant.pk, self.video.pk, self.video.version, 500)
             self.assertTrue(path.read_bytes().startswith(b"\xff\xd8"))
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+                path.chmod(0o600)
             with patch("library.media.create_preview") as create:
                 tasks.repair_previews(self.tenant.pk, self.collection.pk)
                 create.assert_not_called()
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
             for empty in (False, True):
                 path.unlink()
                 if empty:

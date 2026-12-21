@@ -60,7 +60,7 @@ def index_video(tenant_id, collection, relative):
         current = Video.objects.filter(collection=collection, relative_path=relative).first()
         if current and current.version == version and current.poster_ms is not None:
             poster_path = media.preview_path(tenant_id, current.pk, version, current.poster_ms)
-            if poster_path.is_file():
+            if media.reuse_preview(poster_path):
                 if not current.available:
                     Video.objects.filter(pk=current.pk).update(available=True)
                 return True
@@ -213,7 +213,7 @@ def ensure_previews(tenant_id, run_id):
             position = (chapter["start_ms"] + chapter["end_ms"]) // 2
         try:
             destination = media.preview_path(tenant_id, run.video_id, run.version, position)
-            if not media.has_preview(destination):
+            if not media.reuse_preview(destination):
                 if source is None:
                     source = media.source_path(run.video)
                 if media.fingerprint(source)[0] != run.version:

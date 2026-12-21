@@ -19,6 +19,8 @@ Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_AL
 
 ## Szenenbilder
 
+Bei unterschiedlichen Benutzer-IDs für `web` und `media` müssen beide Dienste dieselbe Gruppe für das Volume `vorschauen` verwenden. Der Medien-Worker speichert JPEGs mit Modus `0640`. Bei älteren Bildern mit Modus `0600` stellt **Fehlende Szenenbilder erstellen** das Gruppenleserecht wieder her. Für Titelbilder den Bestand erneut einlesen.
+
 Sobald Kapitel gespeichert oder importiert sind, erstellt der Docker-Dienst `media` mit FFmpeg je ein JPEG aus der Kapitelmitte. Der Auftrag kann hinter einem laufenden Ordnerimport warten. Die Web-App liest die fertigen Bilder aus dem Volume `vorschauen`. MEISSA wird dafür nicht benötigt.
 
 Bei fehlenden Bildern unter **Aufträge** am betreffenden Bestand **Fehlende Szenenbilder erstellen** wählen. Der Medien-Worker prüft die veröffentlichten Kapitel verfügbarer Videos und ergänzt fehlende oder leere Dateien. Er benötigt dafür nur die gespeicherten Kapitel und die Originalvideos. Bellatrix kann ausgeschaltet bleiben. **Aktualisieren** zeigt nach Abschluss die Zahl der erstellten Bilder und Fehler. Danach die Szenenseite neu laden. Bei Fehlern mit `docker compose logs --tail=100 media` das Protokoll prüfen.

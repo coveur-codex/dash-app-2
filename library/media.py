@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import subprocess
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -91,12 +92,21 @@ def preview_path(tenant_id, video_id, version, position_ms):
     )
 
 
-def has_preview(destination):
-    return destination.is_file() and destination.stat().st_size > 0
+def reuse_preview(destination):
+    """Repair older owner-only JPEGs before the media worker reuses them."""
+    try:
+        info = destination.stat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return False
+    if os.name == "posix" and not info.st_mode & stat.S_IRGRP:
+        destination.chmod(0o640)
+    return True
 
 
 def create_preview(source, destination, position_ms):
-    if has_preview(destination):
+    if reuse_preview(destination):
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, filename = tempfile.mkstemp(suffix=".jpg", dir=destination.parent)
@@ -112,6 +122,9 @@ def create_preview(source, destination, position_ms):
         )
         if partial.stat().st_size == 0:
             raise ValueError("FFmpeg hat kein Vorschaubild ausgegeben.")
+        # mkstemp uses 0600. The web service may share only our group.
+        if os.name == "posix":
+            partial.chmod(0o640)
         partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)
