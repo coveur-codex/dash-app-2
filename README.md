@@ -19,13 +19,15 @@ Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_AL
 
 ## Video-Uploads
 
-Auf dem NAS unter `VIDEO_DIR` den Ordner `_uploads` anlegen und der Container-UID `10001` dafür Schreibzugriff geben. Der NAS-Zugang von Bellatrix benötigt Lesezugriff auf denselben Ordner. Den Stack mit der Upload-Erweiterung starten:
+`UPLOAD_SUBDIR` in `.env` legt den beschreibbaren Bereich unter `VIDEO_DIR` fest. Für Uploads in alle eingerichteten Bestände setzt du `UPLOAD_SUBDIR=.`. Mit `UPLOAD_SUBDIR=Urlaub` beschränkst du Uploads auf den Ordner `Urlaub` und seine Unterordner. Der Standardwert `_uploads` unterstützt bisher eingerichtete Upload-Bestände.
+
+Der gewählte Ordner muss auf dem NAS existieren. Die Container-UID `10001` braucht Schreibzugriff in den Zielordnern und Bellatrix Lesezugriff. Den Stack mit der Upload-Erweiterung starten:
 
 ```sh
 docker compose -f compose.yaml -f compose.uploads.yaml up -d --build
 ```
 
-Bei weiteren Starts und Updates beide Compose-Dateien angeben. In **Verwaltung** einen Bestand mit einem relativen Ordner unter `_uploads` anlegen, zum Beispiel `_uploads/privat`. Berechtigte Mitglieder finden dann **Video hochladen** in der Videothek. Der Medien-Worker importiert das gespeicherte Video und erstellt das Titelbild. Der reguläre NAS-Mount bleibt schreibgeschützt.
+Bei weiteren Starts und Updates beide Compose-Dateien angeben. In der Videothek auf **Video hochladen** klicken und den Zielbestand auswählen. Der Upload erscheint direkt in dessen NAS-Ordner. Bei einem bereits vorhandenen Dateinamen erhält die neue Datei einen Zusatz, etwa `Urlaub (2).mp4`. Der Medien-Worker importiert das gespeicherte Video und erstellt das Titelbild.
 
 ## Bellatrix
 

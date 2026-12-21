@@ -12,7 +12,7 @@
     {% csrf_token %}
     <label>Videobestand
       <select name="collection" required>
-        {% for item in collections %}<option value="{{ item.pk }}">{{ item.name }}</option>{% endfor %}
+        {% for item in collections %}<option value="{{ item.pk }}" {% if item.pk|stringformat:"s" == target_collection %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
       </select>
     </label>
     <label>Videodatei bis {{ max_bytes|filesizeformat }}

@@ -71,4 +71,5 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 UPLOADS_ROOT = Path(os.environ["UPLOADS_ROOT"]) if os.environ.get("UPLOADS_ROOT") else None
+UPLOAD_SUBDIR = os.environ.get("UPLOAD_SUBDIR", "_uploads")
 MAX_UPLOAD_BYTES = 8 * 1024**3

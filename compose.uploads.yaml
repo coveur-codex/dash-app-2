@@ -2,9 +2,13 @@ services:
   web:
     environment:
       UPLOADS_ROOT: /uploads
+      UPLOAD_SUBDIR: "${UPLOAD_SUBDIR:-_uploads}"
     volumes:
       - type: bind
-        source: "${VIDEO_DIR:?VIDEO_DIR fehlt}/_uploads"
+        source: "${VIDEO_DIR:?VIDEO_DIR fehlt}/${UPLOAD_SUBDIR:-_uploads}"
         target: /uploads
         bind:
           create_host_path: false
+  media:
+    environment:
+      UPLOAD_SUBDIR: "${UPLOAD_SUBDIR:-_uploads}"

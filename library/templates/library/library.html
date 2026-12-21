@@ -4,7 +4,7 @@
 <div class="heading">
   <div><h1>Videos</h1><p class="subtle">{{ page.paginator.count }} Videos</p></div>
   <div class="actions">
-    {% if show_upload %}<a class="button primary" href="{% url 'upload' member.tenant.slug %}">Video hochladen</a>{% endif %}
+    {% if show_upload %}<a class="button primary" href="{% url 'upload' member.tenant.slug %}{% if collection %}?bestand={{ collection.pk }}{% endif %}">Video hochladen</a>{% endif %}
     <a class="button" href="{% url 'jobs' member.tenant.slug %}">Bestände &amp; Import</a>
   </div>
 </div>

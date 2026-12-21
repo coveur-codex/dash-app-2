@@ -1,11 +1,11 @@
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.db import DatabaseError
+from django.db.models import Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -19,29 +19,74 @@ from .scope import tenant_scope, user_scope
 from .tasks import index_upload
 
 
+def configured_upload_scope():
+    if settings.UPLOAD_SUBDIR == ".":
+        return PurePosixPath()
+    return media.relative_path(settings.UPLOAD_SUBDIR)
+
+
+def upload_collections(tenant_id):
+    collections = Collection.objects.filter(tenant_id=tenant_id)
+    if settings.UPLOADS_ROOT is None:
+        return collections.none()
+    try:
+        scope = configured_upload_scope()
+    except ValueError:
+        return collections.none()
+    if scope.parts:
+        folder = scope.as_posix()
+        collections = collections.filter(Q(folder=folder) | Q(folder__startswith=f"{folder}/"))
+    return collections
+
+
+def publish_file(staged, destination, name):
+    for number in range(1, 1000):
+        if number == 1:
+            target = destination / name
+        else:
+            suffix = f" ({number}){name.suffix}"
+            stem = name.stem.encode()[:255 - len(suffix.encode())].decode(errors="ignore")
+            target = destination / (stem + suffix)
+        try:
+            # Reserve the name exclusively before atomically replacing our empty file.
+            with target.open("xb") as reserved:
+                identity = os.fstat(reserved.fileno())
+        except FileExistsError:
+            continue
+        if not os.path.samestat(identity, target.lstat()):
+            continue
+        try:
+            staged.replace(target)
+        except OSError:
+            if target.exists() and os.path.samestat(identity, target.lstat()):
+                target.unlink()
+            raise
+        return target.name
+    raise OSError("Kein freier Dateiname im Bestand.")
+
+
 def save_video(uploaded, collection):
     name = media.relative_path(uploaded.name)
-    if len(name.parts) != 1 or name.name.startswith(".") or name.suffix.lower() not in media.VIDEO_EXTENSIONS:
+    if (len(name.parts) != 1 or name.name.startswith(".") or len(name.name.encode()) > 255
+            or PureWindowsPath(name.name).is_reserved() or name.suffix.lower() not in media.VIDEO_EXTENSIONS):
         raise ValueError("Bitte eine Videodatei in einem unterstützten Format auswählen.")
     if not 0 < uploaded.size <= settings.MAX_UPLOAD_BYTES:
         raise ValueError("Die Datei ist leer oder überschreitet das Größenlimit.")
 
-    uploads = media.safe_path(settings.VIDEOS_ROOT, media.UPLOAD_DIRECTORY)
+    scope = configured_upload_scope()
+    uploads = media.safe_path(settings.VIDEOS_ROOT, *scope.parts)
     if not os.path.samefile(settings.UPLOADS_ROOT, uploads):
         raise OSError("Die Upload-Freigabe passt nicht zum Medienverzeichnis.")
 
-    folder = media.relative_path(collection.folder).relative_to(media.UPLOAD_DIRECTORY).as_posix()
-    destination = media.safe_path(settings.UPLOADS_ROOT, folder)
+    folder = media.relative_path(collection.folder).relative_to(scope)
+    destination = media.safe_path(settings.UPLOADS_ROOT, *folder.parts)
     destination.mkdir(parents=True, exist_ok=True)
-    identifier = uuid4().hex
     with TemporaryDirectory(prefix=".upload-", dir=destination) as staging:
-        staging = Path(staging)
-        with (staging / name).open("xb") as target:
+        staged = Path(staging) / "video"
+        with staged.open("xb") as target:
             for chunk in uploaded.chunks():
                 target.write(chunk)
-        staging.chmod(0o750)
-        staging.rename(destination / identifier)
-    return (Path(identifier) / name).as_posix()
+        return publish_file(staged, destination, name)
 
 
 @csrf_exempt
@@ -55,9 +100,7 @@ def upload(request, tenant):
             Membership.objects.select_related("tenant"), user=request.user, tenant__slug=tenant, editor=True
         )
         with tenant_scope(membership.tenant_id):
-            collections = list(Collection.objects.filter(
-                tenant_id=membership.tenant_id, folder__startswith=f"{media.UPLOAD_DIRECTORY}/"
-            ).order_by("name"))
+            collections = list(upload_collections(membership.tenant_id).order_by("name"))
     if not collections:
         raise Http404
 
@@ -79,6 +122,7 @@ def show_form(request, membership, collections, error=None, status=200):
     return render(request, "library/upload.html", {
         "member": membership, "collections": collections, "max_bytes": settings.MAX_UPLOAD_BYTES,
         "error": error, "tab": "videos", "received": request.GET.get("gespeichert") == "1",
+        "target_collection": request.GET.get("bestand"),
     }, status=status)
 
 
@@ -107,4 +151,6 @@ def accept_upload(request, membership, collections):
             request, membership, collections,
             "Das Video ist gespeichert. Bitte den Bestand unter Aufträge einlesen.", status=503,
         )
-    return redirect(reverse("upload", kwargs={"tenant": membership.tenant.slug}, query={"gespeichert": "1"}))
+    return redirect(reverse("upload", kwargs={"tenant": membership.tenant.slug}, query={
+        "gespeichert": "1", "bestand": collection.pk,
+    }))

@@ -87,7 +87,7 @@ class SetupUploadTests(TestCase):
         cls.viewer = accounts.objects.create_user(username="read-only")
         cls.tenant = Tenant.objects.create(slug="urlaub", name="Urlaub")
         other = Tenant.objects.create(slug="other", name="Other")
-        cls.collection = Collection.objects.create(tenant=cls.tenant, name="Clips", folder="_uploads/urlaub")
+        cls.collection = Collection.objects.create(tenant=cls.tenant, name="Clips", folder="urlaub")
         cls.other = Collection.objects.create(tenant=other, name="Other", folder="_uploads/other")
         Membership.objects.create(user=cls.editor, tenant=cls.tenant, editor=True)
         Membership.objects.create(user=cls.viewer, tenant=cls.tenant)
@@ -99,19 +99,20 @@ class SetupUploadTests(TestCase):
         self.assertContains(self.client.get("/verwaltung/"), "Bestand und Zugang speichern")
         response = self.client.post("/verwaltung/", {
             "action": "library", "library-tenant": "urlaub", "library-tenant_name": "Urlaub",
-            "library-collection": "Clips", "library-folder": "_uploads/urlaub",
+            "library-collection": "Clips", "library-folder": "urlaub",
             "library-user": "read-only", "library-editor": "on",
         })
         self.assertRedirects(response, "/verwaltung/")
         self.assertTrue(Membership.objects.get(user=self.viewer, tenant=self.tenant).editor)
 
-    def test_upload_rejects_other_tenant_and_keeps_same_named_files(self):
+    def test_upload_saves_in_the_collection_folder_without_overwriting(self):
         upload_url = "/t/urlaub/videos/upload/"
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            uploads = root / "_uploads"
-            uploads.mkdir()
-            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=uploads):
+            collection = root / self.collection.folder
+            collection.mkdir()
+            (collection / "clip.mp4").write_bytes(b"existing")
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=root, UPLOAD_SUBDIR="."):
                 self.client.force_login(self.viewer)
                 self.assertEqual(self.client.get(upload_url).status_code, 404)
                 self.client.force_login(self.editor)
@@ -125,8 +126,29 @@ class SetupUploadTests(TestCase):
                     self.assertEqual(send(self.other, b"wrong tenant").status_code, 404)
                     self.assertEqual(send(self.collection, b"first").status_code, 302)
                     self.assertEqual(send(self.collection, b"second").status_code, 302)
-                    self.assertEqual(defer.call_count, 2)
                     self.assertEqual(
-                        {file.read_bytes() for file in uploads.glob("urlaub/*/clip.mp4")},
-                        {b"first", b"second"},
+                        [call.kwargs["relative"] for call in defer.call_args_list],
+                        ["clip (2).mp4", "clip (3).mp4"],
                     )
+                    self.assertEqual({file.name: file.read_bytes() for file in collection.iterdir()}, {
+                        "clip.mp4": b"existing", "clip (2).mp4": b"first", "clip (3).mp4": b"second",
+                    })
+
+    def test_upload_can_share_just_one_collection_folder(self):
+        upload_url = "/t/urlaub/videos/upload/"
+        disallowed = Collection.objects.create(tenant=self.tenant, name="Archiv", folder="archiv")
+        self.client.force_login(self.editor)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            collection = root / self.collection.folder
+            collection.mkdir()
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=collection, UPLOAD_SUBDIR="urlaub"):
+                response = self.client.get(f"{upload_url}?bestand={self.collection.pk}")
+                self.assertContains(response, f'value="{self.collection.pk}" selected')
+                self.assertNotContains(response, str(disallowed.pk))
+                for target, status in ((disallowed, 404), (self.collection, 302)):
+                    with patch("library.uploads.index_upload.defer"):
+                        self.assertEqual(self.client.post(upload_url, {
+                            "collection": target.pk, "video": SimpleUploadedFile("urlaub.mp4", b"clip"),
+                        }).status_code, status)
+                self.assertEqual((collection / "urlaub.mp4").read_bytes(), b"clip")

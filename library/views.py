@@ -3,7 +3,6 @@ import re
 from uuid import UUID
 from functools import wraps
 
-from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.core.paginator import Paginator
@@ -16,6 +15,7 @@ from procrastinate.contrib.django.models import ProcrastinateJob
 from . import media, tasks, wemm
 from .models import Analysis, Chapter, Collection, Membership, Video
 from .scope import tenant_scope, user_scope
+from .uploads import upload_collections
 
 STATUSES = {
     "todo": "Wartet", "doing": "Läuft", "succeeded": "Fertig", "failed": "Fehlgeschlagen",
@@ -90,8 +90,7 @@ def library(request, membership):
     return render(request, "library/library.html", {
         "member": membership, "collections": collections, "collection": selection, "query": query,
         "stars": stars, "tab": "videos", **page(request, videos),
-        "show_upload": settings.UPLOADS_ROOT is not None and membership.editor
-        and collections.filter(folder__startswith=f"{media.UPLOAD_DIRECTORY}/").exists(),
+        "show_upload": membership.editor and upload_collections(membership.tenant_id).exists(),
     })
 
 

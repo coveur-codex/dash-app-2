@@ -9,14 +9,17 @@ from pathlib import Path, PurePosixPath
 from django.conf import settings
 
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".mpg", ".mpeg"}
-UPLOAD_DIRECTORY = "_uploads"
-UPLOAD_FORMATS = "mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,m4v"
+VIDEO_INPUT_OPTIONS = (
+    "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,m4v",
+)
 
 
 def input_options(path):
-    if path.is_relative_to(settings.VIDEOS_ROOT.resolve() / UPLOAD_DIRECTORY):
-        return ["-protocol_whitelist", "file", "-format_whitelist", UPLOAD_FORMATS]
-    return []
+    root = settings.VIDEOS_ROOT.resolve()
+    upload_roots = (root / "_uploads", root / settings.UPLOAD_SUBDIR)
+    if any(path.is_relative_to(folder) for folder in upload_roots):
+        return VIDEO_INPUT_OPTIONS
+    return ()
 
 
 
