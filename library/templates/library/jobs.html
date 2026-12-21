@@ -11,6 +11,7 @@
     {% if member.editor %}
     <form method="post" action="{% url 'scan' member.tenant.slug item.pk %}">{% csrf_token %}
       <button type="submit" {% if status == 'Wartet' or status == 'Läuft' %}disabled{% endif %}>Ordner einlesen</button>
+      <button type="submit" name="action" value="previews" {% if status == 'Wartet' or status == 'Läuft' %}disabled{% endif %}>Fehlende Szenenbilder erstellen</button>
     </form>
     {% endif %}
   </div>

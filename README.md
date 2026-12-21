@@ -17,6 +17,12 @@ Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Z
 
 Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_ALLOWED_HOSTS` eintragen. `PORT` bestimmt den veröffentlichten Port, zum Beispiel `PORT=8080`. Nach einer Änderung `docker compose up -d` ausführen. `docker compose ps -a` zeigt den Zustand, `docker compose port web 8080` die tatsächlich veröffentlichte Adresse. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
 
+## Szenenbilder
+
+Sobald Kapitel gespeichert oder importiert sind, erstellt der Docker-Dienst `media` mit FFmpeg je ein JPEG aus der Kapitelmitte. Der Auftrag kann hinter einem laufenden Ordnerimport warten. Die Web-App liest die fertigen Bilder aus dem Volume `vorschauen`. MEISSA wird dafür nicht benötigt.
+
+Bei fehlenden Bildern unter **Aufträge** am betreffenden Bestand **Fehlende Szenenbilder erstellen** wählen. Der Medien-Worker prüft die veröffentlichten Kapitel verfügbarer Videos und ergänzt fehlende oder leere Dateien. Er benötigt dafür nur die gespeicherten Kapitel und die Originalvideos. Bellatrix kann ausgeschaltet bleiben. **Aktualisieren** zeigt nach Abschluss die Zahl der erstellten Bilder und Fehler. Danach die Szenenseite neu laden. Bei Fehlern mit `docker compose logs --tail=100 media` das Protokoll prüfen.
+
 ## Video-Uploads
 
 `UPLOAD_SUBDIR` in `.env` legt den beschreibbaren Bereich unter `VIDEO_DIR` fest. Für Uploads in alle eingerichteten Bestände setzt du `UPLOAD_SUBDIR=.`. Mit `UPLOAD_SUBDIR=Urlaub` beschränkst du Uploads auf den Ordner `Urlaub` und seine Unterordner. Der Standardwert `_uploads` unterstützt bisher eingerichtete Upload-Bestände.

@@ -91,8 +91,12 @@ def preview_path(tenant_id, video_id, version, position_ms):
     )
 
 
+def has_preview(destination):
+    return destination.is_file() and destination.stat().st_size > 0
+
+
 def create_preview(source, destination, position_ms):
-    if destination.is_file():
+    if has_preview(destination):
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, filename = tempfile.mkstemp(suffix=".jpg", dir=destination.parent)

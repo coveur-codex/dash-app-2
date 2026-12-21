@@ -1,3 +1,4 @@
+import logging
 import subprocess
 
 from django.db import connection
@@ -13,6 +14,8 @@ from . import media, omni
 from .models import Analysis, Chapter, Collection, Video
 from .scope import tenant_scope
 
+logger = logging.getLogger(__name__)
+
 ACTIVE = ("todo", "doing")
 IO_RETRY = RetryStrategy(max_attempts=3, wait=15, exponential_wait=2, retry_exceptions={OSError})
 FILE_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
@@ -22,12 +25,13 @@ def is_active(job_id):
     return bool(job_id and ProcrastinateJob.objects.filter(pk=job_id, status__in=ACTIVE).exists())
 
 
-def enqueue_scan(tenant_id, collection):
+def enqueue_scan(tenant_id, collection, *, previews_only=False):
     collection = Collection.objects.select_for_update().get(pk=collection.pk)
     if is_active(collection.scan_job_id):
         return False
-    collection.scan_job_id = scan.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk))
-    collection.scan_note = ""
+    task = repair_previews if previews_only else scan
+    collection.scan_job_id = task.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk))
+    collection.scan_note = "Szenenbilder prüfen" if previews_only else ""
     collection.save(update_fields=["scan_job_id", "scan_note"])
     return True
 
@@ -186,27 +190,65 @@ def analyze(tenant_id, run_id):
 
 @app.task(name="library.chapter_previews", queue="media", retry=IO_RETRY)
 def chapter_previews(tenant_id, run_id):
+    _, failures = ensure_previews(tenant_id, run_id)
+    if failures:
+        raise OSError(f"{failures} Szenenbilder fehlen für Analyse {run_id}.")
+
+
+def ensure_previews(tenant_id, run_id):
     with tenant_scope(tenant_id):
         run = Analysis.objects.select_related("video__collection").filter(
             pk=run_id, published=True, version=F("video__version"), video__available=True,
+            video__collection__tenant_id=tenant_id,
         ).first()
         if run is None:
-            return
-        rows = list(run.chapters.filter(preview_ms__isnull=True).values("id", "start_ms", "end_ms"))
+            return 0, 0
+        rows = list(run.chapters.values("id", "start_ms", "end_ms", "preview_ms"))
 
-    source = media.source_path(run.video)
-    if media.fingerprint(source)[0] != run.version:
-        return
+    created = failures = 0
+    source = None
     for chapter in rows:
-        position = (chapter["start_ms"] + chapter["end_ms"]) // 2
+        position = chapter["preview_ms"]
+        if position is None:
+            position = (chapter["start_ms"] + chapter["end_ms"]) // 2
         try:
             destination = media.preview_path(tenant_id, run.video_id, run.version, position)
-            media.create_preview(source, destination, position)
-        except FILE_ERRORS:
+            if not media.has_preview(destination):
+                if source is None:
+                    source = media.source_path(run.video)
+                if media.fingerprint(source)[0] != run.version:
+                    raise ValueError("Dateiversion stimmt nicht mehr überein.")
+                media.create_preview(source, destination, position)
+                if media.fingerprint(source)[0] != run.version:
+                    raise ValueError("Datei während der Extraktion geändert.")
+                created += 1
+        except FILE_ERRORS as exc:
+            logger.warning("Szenenbild fehlgeschlagen: Analyse %s, Kapitel %s, %s ms: %s",
+                           run_id, chapter["id"], position, exc)
+            failures += 1
             continue
-        if media.fingerprint(source)[0] == run.version:
+        if chapter["preview_ms"] is None:
             with tenant_scope(tenant_id):
                 Chapter.objects.filter(pk=chapter["id"]).update(preview_ms=position)
+    return created, failures
+
+
+@app.task(name="library.repair_previews", queue="media")
+def repair_previews(tenant_id, collection_id):
+    with tenant_scope(tenant_id):
+        runs = list(Analysis.objects.filter(
+            video__collection_id=collection_id, video__collection__tenant_id=tenant_id,
+            published=True, version=F("video__version"), video__available=True,
+        ).values_list("pk", flat=True))
+    created = failures = 0
+    for run_id in runs:
+        count, errors = ensure_previews(tenant_id, run_id)
+        created += count
+        failures += errors
+    with tenant_scope(tenant_id):
+        Collection.objects.filter(pk=collection_id, tenant_id=tenant_id).update(
+            scan_note=f"Szenenbilder: {created} erstellt, {failures} fehlgeschlagen."
+        )
 
 
 @app.periodic(cron="*/2 * * * *", lock="library-stalled-recovery")

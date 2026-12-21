@@ -237,3 +237,75 @@ class SetupUploadTests(TestCase):
                 self.assertContains(result, "keine Schreibrechte im NAS-Zielordner", status_code=503)
                 self.assertIn("NAS denied write", " ".join(logs.output))
                 self.assertEqual(list((root / self.collection.folder).iterdir()), [])
+
+
+class ScenePreviewTests(TestCase):
+    def setUp(self):
+        from .models import Analysis, Chapter
+
+        self.user = get_user_model().objects.create_user(username="editor")
+        self.tenant = Tenant.objects.create(slug="test", name="Test")
+        Membership.objects.create(user=self.user, tenant=self.tenant, editor=True)
+        self.collection = Collection.objects.create(tenant=self.tenant, folder="clips", name="Clips")
+        self.video = Video.objects.create(collection=self.collection, relative_path="test.mp4",
+                                          version="a" * 64, size_bytes=1)
+        self.run = Analysis.objects.create(video=self.video, published=True, version=self.video.version)
+        self.chapter = Chapter.objects.create(analysis=self.run, position=1, start_ms=0, end_ms=1000)
+        self.client.force_login(self.user)
+
+    def test_repair_queues_only_one_media_job(self):
+        from django.urls import reverse
+        from procrastinate.contrib.django.models import ProcrastinateJob
+
+        url = reverse("scan", args=[self.tenant.slug, self.collection.pk])
+        for _ in range(2):
+            self.assertEqual(self.client.post(url, {"action": "previews"}).status_code, 302)
+        job = ProcrastinateJob.objects.get()
+        self.assertEqual((job.queue_name, job.task_name), ("media", "library.repair_previews"))
+
+    def test_missing_source_is_reported(self):
+        from .tasks import chapter_previews, repair_previews
+
+        with TemporaryDirectory() as directory, self.settings(VIDEOS_ROOT=Path(directory),
+                                                              PREVIEWS_ROOT=Path(directory)):
+            with self.assertLogs("library.tasks", level="WARNING"):
+                with self.assertRaises(OSError):
+                    chapter_previews(self.tenant.pk, self.run.pk)
+                repair_previews(self.tenant.pk, self.collection.pk)
+            self.collection.refresh_from_db()
+            self.assertIn("1 fehlgeschlagen", self.collection.scan_note)
+
+    def test_extract_and_restore_scene_jpeg(self):
+        import shutil
+        import subprocess
+        from django.urls import reverse
+        from . import media, tasks
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("FFmpeg fehlt")
+        with TemporaryDirectory() as directory, self.settings(
+            VIDEOS_ROOT=Path(directory), PREVIEWS_ROOT=Path(directory) / "previews",
+        ):
+            source = media.source_path(self.video)
+            source.parent.mkdir()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=128x72:duration=1", "-c:v", "mpeg4", str(source)], check=True)
+            self.video.version = self.run.version = media.fingerprint(source)[0]
+            self.video.save()
+            self.run.save()
+            tasks.chapter_previews(self.tenant.pk, self.run.pk)
+            self.chapter.refresh_from_db()
+            self.assertEqual(self.chapter.preview_ms, 500)
+            path = media.preview_path(self.tenant.pk, self.video.pk, self.video.version, 500)
+            self.assertTrue(path.read_bytes().startswith(b"\xff\xd8"))
+            with patch("library.media.create_preview") as create:
+                tasks.repair_previews(self.tenant.pk, self.collection.pk)
+                create.assert_not_called()
+            for empty in (False, True):
+                path.unlink()
+                if empty:
+                    path.touch()
+                tasks.repair_previews(self.tenant.pk, self.collection.pk)
+                response = self.client.get(reverse("scene-preview", args=[self.tenant.slug, self.chapter.pk]))
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(b"".join(response.streaming_content).startswith(b"\xff\xd8"))

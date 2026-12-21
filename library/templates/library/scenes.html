@@ -23,8 +23,8 @@
   <article class="card">
     <a class="image-link" href="{% url 'video' member.tenant.slug chapter.analysis.video_id %}?kapitel={{ chapter.pk }}">
       {% if chapter.preview_ms != None %}
-      <img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy" decoding="async">
-      {% else %}<span class="placeholder" aria-hidden="true">▶</span>{% endif %}
+      <img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="Vorschau nicht verfügbar" loading="lazy" decoding="async">
+      {% else %}<span class="placeholder">Noch kein Szenenbild</span>{% endif %}
       <span class="timestamp">{{ chapter.start_time }}</span>
     </a>
     <div class="card-body">
