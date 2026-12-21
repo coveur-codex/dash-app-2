@@ -50,3 +50,40 @@ if (player) {
         });
     });
 }
+
+// Match by playback time, since two runs can have different chapter boundaries.
+if (player && document.querySelector(".comparison")) {
+    const columns = Array.from(document.querySelectorAll(".chapter-scroll"), (list) => ({
+        list,
+        entries: Array.from(list.querySelectorAll(".chapter"), (card) => ({
+            card, start: Number(card.querySelector("[data-seek]").dataset.seek), end: Number(card.dataset.end),
+        })),
+    }));
+    const alignChapters = () => {
+        const ms = Math.round(player.currentTime * 1000);
+        for (const {list, entries} of columns) {
+            const match = entries.find(({start, end}) => start <= ms && ms < end)?.card;
+            const previous = list.querySelector('[aria-current="true"]');
+            if (previous === match) continue;
+            previous?.removeAttribute("aria-current");
+            if (!match) continue;
+            match.setAttribute("aria-current", "true");
+            const offset = match.getBoundingClientRect().top - list.getBoundingClientRect().top;
+            if (offset < 0 || offset + match.offsetHeight > list.clientHeight) list.scrollTop += offset;
+        }
+    };
+    player.addEventListener("timeupdate", alignChapters);
+    player.addEventListener("seeked", alignChapters);
+    player.addEventListener("loadedmetadata", alignChapters);
+}
+
+const versions = document.querySelector(".versions");
+if (versions?.elements.vergleich) {
+    const {analyse, vergleich} = versions.elements;
+    const updateChoices = () => {
+        if (analyse.value === vergleich.value) vergleich.value = "";
+        for (const option of vergleich.options) option.disabled = option.value === analyse.value;
+    };
+    analyse.addEventListener("change", updateChoices);
+    updateChoices();
+}

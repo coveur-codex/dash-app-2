@@ -11,7 +11,32 @@
   </form>
   {% endif %}
 </div>
-<div class="detail-grid">
+{% for message in messages %}<p role="status" class="panel">{{ message }}</p>{% endfor %}
+{% if versions %}
+  <form method="get" class="filters panel versions">
+    {% if play_sdr %}<input type="hidden" name="farbe" value="sdr">{% endif %}
+    <label class="grow">Analyseversion
+      <select name="analyse">
+        {% for run in versions %}
+          <option value="{{ run.pk }}" {% if run == primary %}selected{% endif %}>{% include "library/version_label.html" %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if versions|length > 1 %}
+      <label class="grow">Vergleichen mit
+        <select name="vergleich">
+          <option value="">Kein Vergleich</option>
+          {% for run in versions %}
+            <option value="{{ run.pk }}" {% if run == secondary %}selected{% endif %}>{% include "library/version_label.html" %}</option>
+          {% endfor %}
+        </select>
+      </label>
+    {% endif %}
+    <button type="submit">Anzeigen</button>
+    {% if secondary or not primary.published %}<a class="button" href="{% url 'video' member.tenant.slug video.pk %}">Aktive Version</a>{% endif %}
+  </form>
+{% endif %}
+<div class="{% if secondary %}comparison{% else %}detail-grid{% endif %}">
   <div>
     {% url 'stream' member.tenant.slug video.pk as file_url %}
     <video id="player" controls playsinline preload="none" src="{{ file_url }}{% if play_sdr %}?farbe=sdr{% endif %}{% if start %}#t={{ start }}{% endif %}" {% if video.poster_ms != None %}poster="{% url 'poster' member.tenant.slug video.pk video.version %}"{% endif %}></video>
@@ -19,11 +44,11 @@
       <div class="panel video-meta">
         {% if sdr_ready %}
           <div class="actions">
-            <a class="button {% if not play_sdr %}primary{% endif %}" href="?farbe=original{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}" data-color>Original</a>
-            <a class="button {% if play_sdr %}primary{% endif %}" href="?farbe=sdr{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}" data-color>SDR-Vorschau</a>
+            <a class="button {% if not play_sdr %}primary{% endif %}" href="{% querystring farbe="original" %}" data-color>Original</a>
+            <a class="button {% if play_sdr %}primary{% endif %}" href="{% querystring farbe="sdr" %}" data-color>SDR-Vorschau</a>
           </div>
         {% elif sdr_pending %}
-          <p>SDR-Vorschau in Auftrag gegeben. <a class="button" href="?farbe=sdr{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}">Status prüfen</a></p>
+          <p>SDR-Vorschau in Auftrag gegeben. <a class="button" href="{% querystring farbe="sdr" %}">Status prüfen</a></p>
         {% elif member.editor %}
           <form method="post" action="{% url 'start-sdr' member.tenant.slug video.pk %}">
             {% csrf_token %}
@@ -42,26 +67,17 @@
         {% if video.stars %}<button type="submit" name="sterne" value="0">Entfernen</button>{% endif %}
       </form>
       {% elif video.stars %}<span class="stars">{{ video.stars }} ★</span>{% endif %}
-      {% if latest %}<p class="subtle">{{ latest.model }} · {{ latest.prompt_label }}</p>{% endif %}
-      {% if status %}<p>Analyse · {{ status }}{% if latest.note %} · {{ latest.note }}{% endif %}</p>{% endif %}
+      {% if status and not latest.finished_at %}<p>Neuer Auftrag · {{ latest.model }} · {{ latest.prompt_label }} · {{ status }}{% if latest.note %} · {{ latest.note }}{% endif %}</p>{% endif %}
       {% if video.note %}<p>{{ video.note }}</p>{% endif %}
     </div>
-    {% include "library/transcript.html" %}
+    {% if not secondary and panels %}{% include "library/transcript.html" with transcript=panels.0.transcript %}{% endif %}
   </div>
-  <section class="chapter-list">
-    <h2>Kapitel</h2>
-    {% for chapter in scenes %}
-      <article class="panel chapter" {% if chapter == selected %}aria-current="true"{% endif %}>
-        <a class="chapter-select" href="?{% if play_sdr %}farbe=sdr&amp;{% endif %}kapitel={{ chapter.pk }}" data-seek="{{ chapter.start_ms }}">
-          {% if chapter.preview_ms != None %}<img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy">{% endif %}
-          <span><span class="chapter-time">{{ chapter.start_time }}</span> {{ chapter.title }}</span>
-        </a>
-        <p>{{ chapter.description }}</p>
-        {% include "library/tags.html" %}
-      </article>
+  <div class="{% if secondary %}version-columns{% endif %}">
+    {% for panel in panels %}
+      {% include "library/analysis_panel.html" with run=panel.run %}
     {% empty %}
       <p class="empty">Für diese Dateiversion liegen noch keine Kapitel vor.</p>
     {% endfor %}
-  </section>
+  </div>
 </div>
 {% endblock %}

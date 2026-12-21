@@ -30,6 +30,14 @@ Bei Einzelvideos, in der Übersicht, beim Upload und beim Ordnerimport stehen da
 
 Für deutsche Kapitel und ein Transkript bei älteren Videos nach dem Update den deutschen Prompt wählen und die Analyse erneut starten. Die Szenengrenzen sind bei 2 Bildern pro Sekunde Anhaltspunkte für den Schnitt und können von Bildwechseln abweichen.
 
+## Analyseversionen vergleichen und aktivieren
+
+In der Videoansicht listet **Analyseversion** die abgeschlossenen Analysen der aktuellen Dateiversion mit Datum, Modell und Prompt auf. Unter **Vergleichen mit** eine zweite Version auswählen und **Anzeigen** drücken. Die Wiedergabe markiert in beiden Listen das Kapitel an der aktuellen Abspielposition, auch bei unterschiedlichen Schnittgrenzen. Die Zeitmarken beider Listen steuern denselben Player.
+
+Neben den Beschreibungen und Tags sind die Kapitelgrenzen, die Anzahl der Kapitel und, soweit gespeichert, die Modelllaufzeit, der genaue Prompt und die Sprachtranskripte sichtbar. Die Transkription erfolgt separat mit Whisper. Unterschiede im Transkript sagen daher wenig über die Qualität des Videomodells aus.
+
+Ansehen und Vergleichen sind für alle Mitglieder möglich. **Als aktiv festlegen** wechselt mit Bearbeitungsrechten die Standardansicht und die Szenensuche für den ganzen Mandanten. Der Wechsel löscht keine Ergebnisse und startet keine KI-Analyse. Fehlende Kapitelbilder kann der Medien-Worker nachliefern. Eine später erfolgreich abgeschlossene Neuanalyse wird automatisch aktiv. Nach einem Austausch der Videodatei bleiben die früheren Ergebnisse gespeichert, gehören aber zur alten Dateiversion.
+
 ## HDR-Farben für Vorschaubilder und Wiedergabe
 
 Der Docker-Dienst `media` wandelt PQ und HLG mit FFmpeg in einen für SDR-Bildschirme geeigneten Helligkeits- und Farbbereich um. Das Möbius-Tone-Mapping verwendet 1.000 Nits als Referenz für die Spitzlichter. Titelbilder und Szenenbilder werden als sRGB-JPEG gespeichert. Bei Dolby Vision wird nur eine kompatible PQ- oder HLG-Basisspur verarbeitet. Dynamische Dolby-Vision-Metadaten werden nicht ausgewertet. Für SDR und unbekannte Kennzeichnungen bleibt die bisherige Darstellung erhalten.

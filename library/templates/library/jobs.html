@@ -24,7 +24,7 @@
   <h2>Omni-Analysen</h2>
   {% for item, status in runs %}
     <div class="panel list-row">
-      <div><a class="tile-title" href="{% url 'video' member.tenant.slug item.video_id %}">{{ item.video.name }}</a>
+      <div><a class="tile-title" href="{% url 'video' member.tenant.slug item.video_id %}{% if item.finished_at and item.version == item.video.version %}?analyse={{ item.pk }}{% endif %}">{{ item.video.name }}</a>
       <p class="subtle">{{ item.model }} · {{ item.prompt_label }} · {{ item.created_at|date:"d.m.Y H:i" }}{% if item.note %} · {{ item.note }}{% endif %}</p></div>
       <span class="status">{{ status }}</span>
     </div>

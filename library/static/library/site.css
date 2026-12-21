@@ -67,7 +67,7 @@ button:disabled { opacity: .48; cursor: default; }
 .description { margin: .55rem 0; }
 .ellipsis { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tags { display: flex; gap: .32rem; flex-wrap: wrap; margin-top: .6rem; }
-.tags a { background: var(--raised); border-radius: .32rem; padding: .12rem .45rem; color: var(--muted); font-size: .77rem; }
+.tags a, .tags span { background: var(--raised); border-radius: .32rem; padding: .12rem .45rem; color: var(--muted); font-size: .77rem; }
 .tags a:hover { color: var(--accent); }
 .stars, .rated { color: var(--accent); }
 .detail-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.4rem; align-items: start; }
@@ -109,3 +109,26 @@ select { min-width: 0; max-width: 100%; }
 .transcript a + a { border-top: 1px solid var(--border); }
 .transcript span { display: block; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
 .transcript time { color: var(--accent); }
+
+.versions .grow { flex-basis: 21rem; }
+.version-summary { overflow-wrap: anywhere; }
+.version-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.version-summary p, .version-summary details, .version-summary form { margin-top: .55rem; }
+.version-summary pre { white-space: pre-wrap; font: inherit; max-height: 15rem; overflow: auto; }
+.version-summary summary, .version-speech summary { cursor: pointer; color: var(--accent); }
+.comparison video { max-height: 36vh; }
+.comparison .video-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.comparison .video-meta .actions { margin: 0; }
+.version-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; margin-top: 1rem; }
+.version-columns .chapter-list { display: grid; grid-template-rows: subgrid; grid-row: span 4; min-width: 0; }
+.version-speech { margin-top: .75rem; }
+.version-speech .transcript { max-height: 16rem; }
+.version-columns .chapter-scroll { max-height: 48vh; overflow-y: auto; scrollbar-gutter: stable; }
+.version-columns .chapter[aria-current] { background: var(--raised); }
+.chapter-list, .chapter, .detail-grid > div { min-width: 0; overflow-wrap: anywhere; }
+.chapter-time { display: block; font-size: .83rem; font-variant-numeric: tabular-nums; }
+@media (width < 700px) {
+    .version-columns { grid-template-columns: minmax(0, 1fr); }
+    .version-columns .chapter-list + .chapter-list { margin-top: 1.5rem; }
+    .versions .grow { flex-basis: 100%; }
+}

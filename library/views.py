@@ -137,13 +137,61 @@ def scene_search(request, membership):
     })
 
 
+def analysis_versions(video):
+    return video.analyses.filter(
+        Q(finished_at__isnull=False) | Q(published=True), version=video.version,
+    ).defer("payload").order_by("-created_at", "-pk")
+
+
+def analysis_panel(run):
+    # Avoid loading the raw model output for every entry in the history.
+    transcript, prompt, elapsed = Analysis.objects.filter(pk=run.pk).values_list(
+        "payload__transcript", "payload__prompt", "payload__total_seconds",
+    ).get()
+    return {
+        "run": run, "transcript": transcript, "prompt": prompt, "elapsed": elapsed,
+        "chapters": list(run.chapters.order_by("position")),
+    }
+
+
+@member_view
+@require_POST
+def activate_analysis(request, membership, video_id, run_id):
+    editor(membership)
+    # Serialize with publish() and keep the change in the tenant transaction.
+    video = get_object_or_404(
+        Video.objects.select_for_update(), pk=video_id, available=True,
+        collection__tenant_id=membership.tenant_id,
+    )
+    run = get_object_or_404(analysis_versions(video), pk=run_id)
+    if not run.published:
+        video.analyses.filter(published=True).update(published=False)
+        run.published = True
+        run.save(update_fields=["published"])
+        if run.chapters.filter(preview_ms__isnull=True).exists():
+            tasks.chapter_previews.defer(tenant_id=str(membership.tenant_id), run_id=str(run.pk))
+        messages.success(request, "Die ausgewählte Version ist jetzt in der Videothek und der Szenensuche aktiv.")
+    return redirect("video", tenant=membership.tenant.slug, video_id=video.pk)
+
+
 @member_view
 @require_safe
 def video_detail(request, membership, video_id):
     video = get_object_or_404(Video.objects.select_related("collection"), pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
-    scenes = current_chapters(membership.tenant_id).filter(analysis__video=video).order_by("position")
+    versions = list(analysis_versions(video))
+    by_id = {str(run.pk): run for run in versions}
+    active = next((run for run in versions if run.published), None)
+    try:
+        primary = by_id[request.GET["analyse"]] if request.GET.get("analyse") else active
+        secondary = by_id[request.GET["vergleich"]] if request.GET.get("vergleich") else None
+    except KeyError:
+        raise Http404 from None
+    if secondary == primary:
+        secondary = None
+    panels = [analysis_panel(run) for run in (primary, secondary) if run]
     chapter_id = request.GET.get("kapitel", "")
-    selected = scenes.filter(pk=int(chapter_id)).first() if chapter_id.isdecimal() and len(chapter_id) < 19 else None
+    selected = next((chapter for panel in panels for chapter in panel["chapters"]
+                     if str(chapter.pk) == chapter_id), None)
     latest = video.analyses.defer("payload").filter(version=video.version).order_by("-created_at").first()
     status = None
     if latest and latest.job_id:
@@ -154,8 +202,8 @@ def video_detail(request, membership, video_id):
         "can_map": can_map, "sdr_ready": ready,
         "sdr_pending": can_map and not ready and tasks.is_active(video.sdr_job_id),
         "play_sdr": ready and request.GET.get("farbe") == "sdr",
-        "transcript": video.analyses.filter(published=True, version=video.version).values_list("payload__transcript", flat=True).first(),
-        "member": membership, "video": video, "scenes": scenes, "selected": selected,
+        "versions": versions, "primary": primary, "secondary": secondary, "panels": panels,
+        "member": membership, "video": video, "selected": selected,
         "start": f"{selected.start_ms / 1000:.3f}" if selected else "",
         "latest": latest, "status": STATUSES.get(status), "pending": status in tasks.ACTIVE,
         "tab": "videos",
@@ -280,7 +328,13 @@ def poster(request, membership, video_id, version):
 @member_view
 @require_safe
 def scene_preview(request, membership, chapter_id):
-    chapter = get_object_or_404(current_chapters(membership.tenant_id).select_related("analysis"), pk=chapter_id)
+    chapter = get_object_or_404(
+        Chapter.objects.select_related("analysis").filter(
+            Q(analysis__published=True) | Q(analysis__finished_at__isnull=False),
+            analysis__version=F("analysis__video__version"), analysis__video__available=True,
+            analysis__video__collection__tenant_id=membership.tenant_id,
+        ), pk=chapter_id,
+    )
     if chapter.preview_ms is None:
         raise Http404
     run = chapter.analysis

@@ -576,3 +576,111 @@ class LocalMediaTests(SimpleTestCase):
         self.assertEqual(rows[1], {"start_ms": 2000, "end_ms": 3800, "language": "en",
                                    "speaker": "Sprecher 2", "text": "Hello"})
         self.assertTrue(speech.extract(None, None, True)["silent"])
+
+
+class AnalysisHistoryTests(TestCase):
+    def setUp(self):
+        from django.urls import reverse
+        from django.utils import timezone
+        from .models import Analysis, Chapter
+
+        self.account = get_user_model().objects.create_user(username="history")
+        tenant = Tenant.objects.create(slug="urlaub", name="Urlaub")
+        self.member = Membership.objects.create(user=self.account, tenant=tenant, editor=True)
+        collection = Collection.objects.create(tenant=tenant, folder="clips")
+        self.video = Video.objects.create(collection=collection, relative_path="test.mp4",
+                                          version="version1", size_bytes=123)
+        self.runs = []
+        for i, label in enumerate(("Küste", "Strand")):
+            run = Analysis.objects.create(
+                video=self.video, version=self.video.version, published=bool(i), finished_at=timezone.now(),
+                model=f"Modell {i}", prompt_version=f"prompt-{i}", payload={
+                    "prompt": f"Anweisung {i}", "total_seconds": 15,
+                    "transcript": {"segments": [{"start_ms": 1000, "end_ms": 2000, "language": "de",
+                                                  "text": f"Gespräch {i}"}]},
+                },
+            )
+            Chapter.objects.create(analysis=run, position=1, title=label, description=f"Beschreibung {i}",
+                                   tags={"objects": [f"Objekt {i}"]}, start_ms=1000+i*500, end_ms=4000,
+                                   preview_ms=2700+i)
+            self.runs.append(run)
+        self.old, self.active = self.runs
+        self.client.force_login(self.account)
+        self.detail = reverse("video", args=[tenant.slug, self.video.pk])
+        self.activate = reverse("activate-analysis", args=[tenant.slug, self.video.pk, self.old.pk])
+        self.search = reverse("scenes", args=[tenant.slug])
+
+    def test_compare_without_republishing(self):
+        response = self.client.get(self.detail)
+        self.assertContains(response, "Gespräch 1")
+        self.assertNotContains(response, "Gespräch 0")
+        response = self.client.get(self.detail, {"analyse": self.old.pk})
+        self.assertContains(response, "Küste")
+        self.assertNotContains(response, "Strand")
+        self.assertContains(response, "Gespräch 0")
+        self.assertNotContains(response, "Gespräch 1")
+        response = self.client.get(self.detail, {
+            "analyse": self.old.pk, "vergleich": self.active.pk, "kapitel": self.active.chapters.get().pk,
+        })
+        for i in (0, 1):
+            for prefix in ("Anweisung", "Beschreibung", "Gespräch", "Objekt"):
+                self.assertContains(response, f"{prefix} {i}")
+        self.assertContains(response, "A · Modell 0")
+        self.assertContains(response, "B · Modell 1")
+        self.assertContains(response, "#t=1.500")
+        self.assertContains(response, f"vergleich={self.active.pk}&amp;kapitel=")
+        self.assertNotContains(self.client.get(self.search), "Küste")
+        self.assertEqual(self.video.analyses.get(published=True), self.active)
+
+    def test_activation_is_reversible_and_does_not_run_analysis(self):
+        from django.urls import reverse
+        from procrastinate.contrib.django.models import ProcrastinateJob
+
+        self.assertEqual(self.client.get(self.activate).status_code, 405)
+        for run in self.runs:
+            url = reverse("activate-analysis", args=["urlaub", self.video.pk, run.pk])
+            self.assertRedirects(self.client.post(url), self.detail)
+            self.assertEqual(self.video.analyses.get(published=True), run)
+            self.assertContains(self.client.get(self.search), run.chapters.get().title)
+            self.assertEqual(self.video.analyses.count(), 2)
+        self.assertFalse(ProcrastinateJob.objects.exists())
+
+    def test_invalid_archive_access_and_editor_rights(self):
+        from django.urls import reverse
+        from .models import Analysis
+
+        pending = Analysis.objects.create(video=self.video, version=self.video.version)
+        other = Video.objects.create(collection=self.video.collection, relative_path="other.mp4",
+                                     version=self.video.version, size_bytes=1)
+        unrelated = Analysis.objects.create(video=other, version=other.version, finished_at=self.old.finished_at)
+        self.old.version = "different"
+        self.old.save()
+        for run in (pending, unrelated, self.old):
+            self.assertEqual(self.client.get(self.detail, {"vergleich": run.pk}).status_code, 404)
+            url = reverse("activate-analysis", args=["urlaub", self.video.pk, run.pk])
+            self.assertEqual(self.client.post(url).status_code, 404)
+        self.old.version = self.video.version
+        self.old.save()
+        self.member.editor = False
+        self.member.save()
+        response = self.client.get(self.detail, {"analyse": self.old.pk})
+        self.assertContains(response, "Küste")
+        self.assertNotContains(response, "Als aktiv festlegen")
+        self.assertEqual(self.client.post(self.activate).status_code, 404)
+        self.assertEqual(self.video.analyses.get(published=True), self.active)
+
+    def test_archived_preview_is_scoped_to_the_current_file(self):
+        from django.urls import reverse
+        from .media import preview_path
+
+        chapter = self.old.chapters.get()
+        url = reverse("scene-preview", args=["urlaub", chapter.pk])
+        with TemporaryDirectory() as folder, self.settings(PREVIEWS_ROOT=Path(folder)):
+            path = preview_path(self.member.tenant_id, self.video.pk, self.video.version, chapter.preview_ms)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"jpeg")
+            response = self.client.get(url)
+            self.assertEqual(b"".join(response.streaming_content), b"jpeg")
+            self.video.version = "version2"
+            self.video.save()
+            self.assertEqual(self.client.get(url).status_code, 404)

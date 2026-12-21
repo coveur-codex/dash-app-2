@@ -1,0 +1,44 @@
+{% load analysis l10n %}
+<section class="chapter-list">
+  <header class="panel version-summary">
+    <div class="version-heading">
+      <strong>{% if secondary %}{% if forloop.first %}A{% else %}B{% endif %} · {% endif %}{{ run.model }}</strong>
+      {% if run.published %}<span class="status">Aktiv</span>{% else %}<span class="subtle">Archiv</span>{% endif %}
+    </div>
+    <p>{{ run.prompt_label }} · {{ run.created_at|date:"d.m.Y H:i:s" }}</p>
+    <p class="subtle">{{ panel.chapters|length }} Kapitel{% if panel.elapsed != None %} · Modelllauf {{ panel.elapsed|floatformat:1 }} s{% endif %}{% if panel.transcript.segments %} · {{ panel.transcript.segments|length }} Sprachabschnitte{% endif %}</p>
+    {% if panel.prompt %}<details><summary>Verwendeter Prompt</summary><pre>{{ panel.prompt }}</pre></details>{% endif %}
+    {% if member.editor and not run.published %}
+      <form method="post" action="{% url 'activate-analysis' member.tenant.slug video.pk run.pk %}">
+        {% csrf_token %}
+        <button type="submit">Als aktiv festlegen</button>
+        <small class="subtle">Für alle im Mandanten</small>
+        {% if pending %}<small>Der laufende Auftrag wird bei Erfolg aktiv.</small>{% endif %}
+      </form>
+    {% endif %}
+  </header>
+  {% if secondary %}
+    <details class="version-speech"><summary>Sprachtranskript{% if panel.transcript.model %} · Whisper{% elif panel.transcript.failed %} · fehlgeschlagen{% elif panel.transcript.silent %} · ohne Tonspur{% elif not panel.transcript %} · fehlt{% endif %}</summary>
+      {% include "library/transcript.html" with transcript=panel.transcript %}
+    </details>
+  {% endif %}
+  <h2>Kapitel</h2>
+  <div class="chapter-scroll">
+    {% for chapter in panel.chapters %}
+      <article class="panel chapter" data-end="{{ chapter.end_ms|unlocalize }}" {% if chapter == selected %}aria-current="true"{% endif %}>
+        <a class="chapter-select" href="{% querystring kapitel=chapter.pk %}" data-seek="{{ chapter.start_ms|unlocalize }}">
+          {% if chapter.preview_ms != None %}<img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy">{% endif %}
+          <span><span class="chapter-time">{{ chapter.start_ms|timecode }} – {{ chapter.end_ms|timecode }}</span> {{ chapter.title }}</span>
+        </a>
+        <p>{{ chapter.description }}</p>
+        {% if secondary or not run.published %}
+        <div class="tags">
+          {% for group, values in chapter.tags.items %}
+            {% for value in values %}<span>{{ value }}</span>{% endfor %}
+          {% endfor %}
+        </div>
+        {% else %}{% include "library/tags.html" %}{% endif %}
+      </article>
+    {% empty %}<p class="empty">Keine Kapitel vorhanden.</p>{% endfor %}
+  </div>
+</section>

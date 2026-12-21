@@ -229,7 +229,8 @@ def chapter_previews(tenant_id, run_id):
 def ensure_previews(tenant_id, run_id):
     with tenant_scope(tenant_id):
         run = Analysis.objects.select_related("video__collection").filter(
-            pk=run_id, published=True, version=F("video__version"), video__available=True,
+            Q(published=True) | Q(finished_at__isnull=False),
+            pk=run_id, version=F("video__version"), video__available=True,
             video__collection__tenant_id=tenant_id,
         ).first()
         if run is None:
