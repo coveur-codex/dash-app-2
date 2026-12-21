@@ -21,6 +21,7 @@
       {% endif %}
       {% if user.is_authenticated %}
         <div class="account">
+          {% if user.is_superuser %}<a href="{% url 'setup' %}">Verwaltung</a>{% endif %}
           {% if member %}<a href="{% url 'home' %}" title="Mandanten"> {{ member.tenant.name }} </a>{% endif %}
           <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit" class="text">Abmelden</button></form>
         </div>

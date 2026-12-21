@@ -1,0 +1,35 @@
+{% extends "library/base.html" %}
+{% block title %}Verwaltung{% endblock %}
+{% block content %}
+<div class="heading"><h1>Verwaltung</h1></div>
+<div class="detail-grid">
+  <section class="panel">
+    <h2>Benutzerkonto anlegen</h2>
+    <form method="post" class="stack">
+      {% csrf_token %}<input type="hidden" name="action" value="account">
+      {{ account_form.as_p }}
+      <div><button class="primary" type="submit">Konto anlegen</button></div>
+    </form>
+    {% if accounts %}<p class="subtle">Konten{% for name in accounts %}{% if forloop.first %} · {% else %}, {% endif %}{{ name }}{% endfor %}</p>{% endif %}
+  </section>
+  <section class="panel">
+    <h2>Videobestand und Zugang einrichten</h2>
+    <form method="post" class="stack">
+      {% csrf_token %}<input type="hidden" name="action" value="library">
+      {{ library_form.as_p }}
+      <div><button class="primary" type="submit">Bestand und Zugang speichern</button></div>
+    </form>
+  </section>
+</div>
+<h2>Videobestände</h2>
+{% for item in collections %}
+  <div class="panel list-row"><strong>{{ item.tenant.name }} · {{ item.name }}</strong><code>{{ item.folder }}</code></div>
+{% empty %}<p class="empty">Keine Bestände eingerichtet.</p>{% endfor %}
+<h2>Zugänge</h2>
+{% for item in memberships %}
+  <div class="panel list-row">
+    <strong>{{ item.tenant.name }} · {{ item.user.username }}</strong>
+    <span>{% if item.editor %}Bearbeiten{% else %}Lesen{% endif %}</span>
+  </div>
+{% empty %}<p class="empty">Keine Zugänge eingerichtet.</p>{% endfor %}
+{% endblock %}

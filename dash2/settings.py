@@ -69,3 +69,6 @@ AUTH_PASSWORD_VALIDATORS = [
         "NumericPasswordValidator",
     )
 ]
+
+UPLOADS_ROOT = Path(os.environ["UPLOADS_ROOT"]) if os.environ.get("UPLOADS_ROOT") else None
+MAX_UPLOAD_BYTES = 8 * 1024**3

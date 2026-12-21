@@ -9,6 +9,15 @@ from pathlib import Path, PurePosixPath
 from django.conf import settings
 
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mts", ".m2ts", ".mpg", ".mpeg"}
+UPLOAD_DIRECTORY = "_uploads"
+UPLOAD_FORMATS = "mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,m4v"
+
+
+def input_options(path):
+    if path.is_relative_to(settings.VIDEOS_ROOT.resolve() / UPLOAD_DIRECTORY):
+        return ["-protocol_whitelist", "file", "-format_whitelist", UPLOAD_FORMATS]
+    return []
+
 
 
 def relative_path(value):
@@ -60,7 +69,7 @@ def video_paths(root):
 def duration_ms(path):
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-         "stream=duration:format=duration", "-of", "json", str(path)],
+         "stream=duration:format=duration", "-of", "json", *input_options(path), str(path)],
         capture_output=True, check=True, timeout=30,
     )
     probe = json.loads(result.stdout)
@@ -89,7 +98,7 @@ def create_preview(source, destination, position_ms):
     try:
         subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2",
-             "-ss", f"{position_ms / 1000:.3f}", "-i", str(source), "-map", "0:V:0",
+             "-ss", f"{position_ms / 1000:.3f}", *input_options(source), "-i", str(source), "-map", "0:V:0",
              "-an", "-frames:v", "1", "-vf", "scale=640:360:force_original_aspect_ratio=decrease",
              "-threads", "1", "-q:v", "4", str(partial)],
             capture_output=True, check=True, timeout=45,

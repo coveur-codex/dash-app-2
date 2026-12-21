@@ -1,11 +1,9 @@
-from pathlib import PurePosixPath
-
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.management import BaseCommand, CommandError
-from django.db import connection, transaction
+from django.db import connection
 
-from library.media import relative_path
-from library.models import Collection, Membership, Tenant
+from library.provision import provision_library
 
 
 class Command(BaseCommand):
@@ -19,39 +17,23 @@ class Command(BaseCommand):
         parser.add_argument("--user", required=True)
         parser.add_argument("--viewer", action="store_true")
 
-    @transaction.atomic
     def handle(self, *args, **options):
-        try:
-            folder = relative_path(options["folder"])
-        except ValueError as exc:
-            raise CommandError(str(exc)) from exc
-
         with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(94213422)")
             cursor.execute("SELECT row_security_active('library_collection')")
             if cursor.fetchone()[0]:
-                raise CommandError("Für die Einrichtung wird der Datenbankinhaber benötigt.")
+                raise CommandError("Für die Einrichtung per Konsole wird der Datenbankinhaber benötigt.")
 
         try:
             user = get_user_model().objects.get(username=options["user"])
         except get_user_model().DoesNotExist as exc:
             raise CommandError("Benutzer zuerst mit createsuperuser oder createuser anlegen.") from exc
 
-        tenant, _ = Tenant.objects.get_or_create(
-            slug=options["tenant"], defaults={"name": options["name"]}
-        )
-        for collection in Collection.objects.exclude(folder=folder).iterator():
-            existing = PurePosixPath(collection.folder)
-            if folder.is_relative_to(existing) or existing.is_relative_to(folder):
-                raise CommandError("Das Verzeichnis überschneidet sich mit einem vorhandenen Bestand.")
+        try:
+            collection = provision_library(
+                user, options["tenant"], options["name"], options["collection"], options["folder"],
+                editor=not options["viewer"],
+            )
+        except (ValueError, ValidationError) as exc:
+            raise CommandError(str(exc)) from exc
 
-        collection, _ = Collection.objects.get_or_create(
-            folder=folder.as_posix(), defaults={"tenant": tenant, "name": options["collection"]}
-        )
-        if collection.tenant_id != tenant.id:
-            raise CommandError("Dieses Verzeichnis gehört bereits zu einem anderen Mandanten.")
-
-        Membership.objects.update_or_create(
-            tenant=tenant, user=user, defaults={"editor": not options["viewer"]}
-        )
-        self.stdout.write(f"{tenant.slug} / {collection.name}: {collection.id}")
+        self.stdout.write(f"{collection.tenant.slug} / {collection.name}: {collection.id}")

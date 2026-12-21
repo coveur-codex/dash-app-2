@@ -1,0 +1,24 @@
+{% extends "library/base.html" %}
+{% block title %}Video hochladen{% endblock %}
+{% block content %}
+<div class="heading">
+  <h1>Video hochladen</h1>
+  <a class="button" href="{% url 'library' member.tenant.slug %}">Zur Videothek</a>
+</div>
+<section class="panel">
+  {% if received %}<p role="status">Video gespeichert. Der Medien-Worker nimmt es in die Videothek auf.</p>{% endif %}
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="post" enctype="multipart/form-data" class="stack">
+    {% csrf_token %}
+    <label>Videobestand
+      <select name="collection" required>
+        {% for item in collections %}<option value="{{ item.pk }}">{{ item.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Videodatei bis {{ max_bytes|filesizeformat }}
+      <input type="file" name="video" accept="video/*,.mkv,.avi,.mts,.m2ts" required>
+    </label>
+    <div><button class="primary" type="submit">Hochladen</button></div>
+  </form>
+</section>
+{% endblock %}

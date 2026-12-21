@@ -7,17 +7,25 @@ Mandantenfähige Videothek mit lokalem WeMM. Der Home-Server betreibt Web-App, M
 1. Das NAS auf dem Home-Server einhängen. `VIDEO_DIR` zeigt auf das gemeinsame Elternverzeichnis der Bestände. Die Container-UID `10001` braucht Lesezugriff darauf.
 2. `cp .env.example .env` und in `.env` den NAS-Pfad sowie drei unterschiedliche Zufallswerte für `DASH_SECRET_KEY`, `POSTGRES_PASSWORD` und `APP_DB_PASSWORD` eintragen. Mit `openssl rand -hex 32` lässt sich jeweils ein Wert erzeugen.
 3. `docker compose up -d --build` startet die Dienste. PostgreSQL nutzt das Volume `daten`. Der Medien-Worker schreibt Titelbilder und Kapitelvorschauen ins Volume `vorschauen`. Die Web-App liest dieses Volume. Es liegt auf derselben SSD, sofern dort Dockers Datenverzeichnis liegt. Die App ist standardmäßig unter `http://127.0.0.1:8182` erreichbar.
-4. Ein Konto und einen Bestand anlegen:
+4. Einmalig das erste Administratorkonto anlegen:
 
    ```sh
-   docker compose run --rm migrate python manage.py createuser anna
-   docker compose run --rm migrate python manage.py provision_library \
-     --tenant privat --name Privat --collection Urlaub --folder "privat/Urlaub" --user anna
+   docker compose run --rm migrate python manage.py createsuperuser
    ```
 
-Danach anmelden und unter **Aufträge** den Ordner einlesen. `--folder` ist ein relativer Pfad unter `VIDEO_DIR`. Jeder Bestand gehört zu einem Mandanten. Der Befehl kann für weitere Bestände und Konten wiederholt werden. `--viewer` vergibt reine Leserechte.
+Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Zugänge einrichten. Bestandsordner sind relativ zu `VIDEO_DIR`. Unter **Aufträge** können Mitglieder mit Bearbeitungsrechten den gewählten Ordner einlesen.
 
-Für den Aufruf aus dem Heimnetz `WEB_BIND` auf die LAN-Adresse des Servers und `DASH_ALLOWED_HOSTS` auf den verwendeten Hostnamen oder die LAN-IP setzen. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
+Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_ALLOWED_HOSTS` eintragen. `PORT` bestimmt den veröffentlichten Port, zum Beispiel `PORT=8080`. Nach einer Änderung `docker compose up -d` ausführen. `docker compose ps -a` zeigt den Zustand, `docker compose port web 8080` die tatsächlich veröffentlichte Adresse. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
+
+## Video-Uploads
+
+Auf dem NAS unter `VIDEO_DIR` den Ordner `_uploads` anlegen und der Container-UID `10001` dafür Schreibzugriff geben. Der NAS-Zugang von Bellatrix benötigt Lesezugriff auf denselben Ordner. Den Stack mit der Upload-Erweiterung starten:
+
+```sh
+docker compose -f compose.yaml -f compose.uploads.yaml up -d --build
+```
+
+Bei weiteren Starts und Updates beide Compose-Dateien angeben. In **Verwaltung** einen Bestand mit einem relativen Ordner unter `_uploads` anlegen, zum Beispiel `_uploads/privat`. Berechtigte Mitglieder finden dann **Video hochladen** in der Videothek. Der Medien-Worker importiert das gespeicherte Video und erstellt das Titelbild. Der reguläre NAS-Mount bleibt schreibgeschützt.
 
 ## Bellatrix
 

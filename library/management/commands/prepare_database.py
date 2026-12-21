@@ -1,7 +1,7 @@
 import os
 
 from django.core.management import BaseCommand, CommandError, call_command
-from django.db import connection
+from django.db import connection, transaction
 from psycopg import sql
 
 
@@ -16,7 +16,7 @@ class Command(BaseCommand):
             raise CommandError("Für Migrationen wird der Datenbankinhaber benötigt.")
 
         call_command("migrate", interactive=False)
-        with connection.cursor() as cursor:
+        with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = 'dash2_app'")
             verb = sql.SQL("ALTER ROLE") if cursor.fetchone() else sql.SQL("CREATE ROLE")
             cursor.execute(sql.SQL(
@@ -37,3 +37,6 @@ class Command(BaseCommand):
                 FROM dash2_app
             """)
             cursor.execute("GRANT UPDATE (last_login, password) ON auth_user TO dash2_app")
+
+            cursor.execute("GRANT INSERT ON auth_user, library_tenant, library_membership TO dash2_app")
+            cursor.execute("GRANT UPDATE (editor) ON library_membership TO dash2_app")

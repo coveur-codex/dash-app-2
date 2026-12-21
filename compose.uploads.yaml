@@ -1,0 +1,10 @@
+services:
+  web:
+    environment:
+      UPLOADS_ROOT: /uploads
+    volumes:
+      - type: bind
+        source: "${VIDEO_DIR:?VIDEO_DIR fehlt}/_uploads"
+        target: /uploads
+        bind:
+          create_host_path: false

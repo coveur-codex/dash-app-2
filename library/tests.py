@@ -1,4 +1,9 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
 
 from .management.commands.import_legacy import legacy_path
@@ -71,3 +76,57 @@ class TenantAccessTests(TestCase):
         self.assertEqual(self.client.post(
             f"/t/first/videos/{self.video.pk}/bewertung/", {"sterne": "5"}
         ).status_code, 404)
+
+
+class SetupUploadTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        accounts = get_user_model()
+        cls.admin = accounts.objects.create_superuser(username="admin")
+        cls.editor = accounts.objects.create_user(username="editor")
+        cls.viewer = accounts.objects.create_user(username="read-only")
+        cls.tenant = Tenant.objects.create(slug="urlaub", name="Urlaub")
+        other = Tenant.objects.create(slug="other", name="Other")
+        cls.collection = Collection.objects.create(tenant=cls.tenant, name="Clips", folder="_uploads/urlaub")
+        cls.other = Collection.objects.create(tenant=other, name="Other", folder="_uploads/other")
+        Membership.objects.create(user=cls.editor, tenant=cls.tenant, editor=True)
+        Membership.objects.create(user=cls.viewer, tenant=cls.tenant)
+
+    def test_setup_only_allows_superuser(self):
+        self.client.force_login(self.editor)
+        self.assertEqual(self.client.get("/verwaltung/").status_code, 404)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get("/verwaltung/"), "Bestand und Zugang speichern")
+        response = self.client.post("/verwaltung/", {
+            "action": "library", "library-tenant": "urlaub", "library-tenant_name": "Urlaub",
+            "library-collection": "Clips", "library-folder": "_uploads/urlaub",
+            "library-user": "read-only", "library-editor": "on",
+        })
+        self.assertRedirects(response, "/verwaltung/")
+        self.assertTrue(Membership.objects.get(user=self.viewer, tenant=self.tenant).editor)
+
+    def test_upload_rejects_other_tenant_and_keeps_same_named_files(self):
+        upload_url = "/t/urlaub/videos/upload/"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            uploads = root / "_uploads"
+            uploads.mkdir()
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=uploads):
+                self.client.force_login(self.viewer)
+                self.assertEqual(self.client.get(upload_url).status_code, 404)
+                self.client.force_login(self.editor)
+
+                def send(collection, contents):
+                    return self.client.post(upload_url, {
+                        "collection": collection.pk, "video": SimpleUploadedFile("clip.mp4", contents),
+                    })
+
+                with patch("library.uploads.index_upload.defer") as defer:
+                    self.assertEqual(send(self.other, b"wrong tenant").status_code, 404)
+                    self.assertEqual(send(self.collection, b"first").status_code, 302)
+                    self.assertEqual(send(self.collection, b"second").status_code, 302)
+                    self.assertEqual(defer.call_count, 2)
+                    self.assertEqual(
+                        {file.read_bytes() for file in uploads.glob("urlaub/*/clip.mp4")},
+                        {b"first", b"second"},
+                    )

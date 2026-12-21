@@ -91,3 +91,5 @@ video { display: block; width: 100%; min-height: 14rem; max-height: 68vh; backgr
     .detail-grid { grid-template-columns: 1fr; }
     .heading { align-items: start; flex-wrap: wrap; }
 }
+.stack > p { display: grid; gap: .3rem; }
+.stack .helptext { color: var(--muted); font-size: .85rem; }

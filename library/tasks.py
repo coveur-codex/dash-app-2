@@ -219,3 +219,10 @@ async def recover_stalled(timestamp):
                 await manager.retry_job(job)
             else:
                 await manager.finish_job(job, Status.ABORTED if job.abort_requested else Status.FAILED, delete_job=False)
+
+
+@app.task(name="library.index_upload", queue="media", retry=IO_RETRY)
+def index_upload(tenant_id, collection_id, relative):
+    with tenant_scope(tenant_id):
+        collection = Collection.objects.get(pk=collection_id, tenant_id=tenant_id)
+    index_video(tenant_id, collection, relative)
