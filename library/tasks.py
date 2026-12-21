@@ -36,6 +36,12 @@ def enqueue_scan(tenant_id, collection, *, previews_only=False):
     return True
 
 
+def job_connection():
+    # Workers replace the Django connector with a pool. Enqueue in the same
+    # transaction so the next worker can always see the corresponding rows.
+    return None if isinstance(app.connector, DjangoConnector) else connection.connection
+
+
 def enqueue_analysis(tenant_id, video, repeat=False):
     video = Video.objects.select_for_update().get(pk=video.pk)
     last = video.analyses.filter(version=video.version).order_by("-created_at").first()
@@ -44,7 +50,9 @@ def enqueue_analysis(tenant_id, video, repeat=False):
     run = Analysis.objects.create(
         video=video, version=video.version, model=omni.MODEL, prompt_version=omni.PROMPT_VERSION
     )
-    run.job_id = analyze.configure(lock="bellatrix-gpu", lock_mode="mutex").defer(
+    run.job_id = analyze.configure(
+        lock="bellatrix-gpu", lock_mode="mutex", connection=job_connection()
+    ).defer(
         tenant_id=str(tenant_id), run_id=str(run.pk)
     )
     run.save(update_fields=["job_id"])
@@ -146,10 +154,7 @@ def publish(tenant_id, run_id, result, rows):
         Video.objects.filter(pk=video.pk, duration_ms__isnull=True).update(
             duration_ms=omni.milliseconds(result["duration"])
         )
-        # The worker replaces the Django connector with a pool. Use the
-        # publishing transaction so the media queue only sees committed chapters.
-        database_connection = None if isinstance(app.connector, DjangoConnector) else connection.connection
-        chapter_previews.configure(connection=database_connection).defer(
+        chapter_previews.configure(connection=job_connection()).defer(
             tenant_id=str(tenant_id), run_id=str(run_id)
         )
 
@@ -267,4 +272,9 @@ async def recover_stalled(timestamp):
 def index_upload(tenant_id, collection_id, relative):
     with tenant_scope(tenant_id):
         collection = Collection.objects.get(pk=collection_id, tenant_id=tenant_id)
-    index_video(tenant_id, collection, relative)
+    if not index_video(tenant_id, collection, relative):
+        logger.warning("Upload in Bestand %s konnte nicht für die Analyse importiert werden.", collection_id)
+        return
+    with tenant_scope(tenant_id):
+        video = Video.objects.get(collection=collection, relative_path=relative)
+        enqueue_analysis(tenant_id, video)

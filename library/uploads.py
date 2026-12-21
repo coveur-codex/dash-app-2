@@ -205,7 +205,7 @@ def accept_upload(request, membership, collections):
     saved_label = "1 Video" if saved == 1 else f"{saved} Videos"
     messages.success(request, f"{saved_label} gespeichert.")
     if without_job:
-        messages.warning(request, f"Importauftrag fehlt für {', '.join(without_job)}. Bitte den Bestand unter Aufträge einlesen.")
+        messages.warning(request, f"Importauftrag fehlt für {', '.join(without_job)}. Bitte den Bestand unter Aufträge einlesen und die Analyse manuell starten.")
     for error in errors:
         messages.error(request, error)
     return redirect(reverse("upload", kwargs={"tenant": membership.tenant.slug}, query={

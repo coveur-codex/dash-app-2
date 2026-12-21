@@ -110,6 +110,38 @@ class SetupUploadTests(TestCase):
         Membership.objects.create(user=cls.editor, tenant=cls.tenant, editor=True)
         Membership.objects.create(user=cls.viewer, tenant=cls.tenant)
 
+    def test_only_successful_uploads_queue_analysis_once(self):
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import tasks
+
+        with TemporaryDirectory() as directory, self.settings(
+            VIDEOS_ROOT=Path(directory), PREVIEWS_ROOT=Path(directory) / "previews",
+        ):
+            root = Path(directory) / self.collection.folder
+            root.mkdir()
+            for name in ("first.mp4", "scan-only.mp4"):
+                (root / name).write_bytes(b"video")
+
+            def poster(source, destination, position):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"jpeg")
+
+            args = (str(self.tenant.pk), str(self.collection.pk))
+            with patch("library.media.duration_ms", return_value=3000), patch(
+                "library.media.create_preview", side_effect=poster
+            ):
+                tasks.scan(*args)
+                self.assertFalse(ProcrastinateJob.objects.exists())
+                (root / "second.mp4").write_bytes(b"video")
+                for name in ("first.mp4", "first.mp4", "second.mp4", "missing.mp4"):
+                    tasks.index_upload(*args, name)
+            jobs = ProcrastinateJob.objects.filter(queue_name="omni", task_name="library.omni")
+            self.assertEqual(jobs.count(), 2)
+            self.assertCountEqual(
+                Video.objects.filter(analyses__job_id__in=jobs.values("pk")).values_list("relative_path", flat=True),
+                ["first.mp4", "second.mp4"],
+            )
+
     def test_setup_only_allows_superuser(self):
         self.client.force_login(self.editor)
         self.assertEqual(self.client.get("/verwaltung/").status_code, 404)

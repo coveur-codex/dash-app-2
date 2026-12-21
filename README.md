@@ -35,7 +35,7 @@ Der gewählte Ordner muss auf dem NAS existieren. Die Container-UID `10001` brau
 docker compose -f compose.yaml -f compose.uploads.yaml up -d --build
 ```
 
-Bei weiteren Starts und Updates beide Compose-Dateien angeben. In der Videothek auf **Videos hochladen** klicken, den Zielbestand wählen und eine oder mehrere Videodateien auswählen. Die App setzt für Videodateien kein Größenlimit. Sie speichert die Dateien direkt im NAS-Ordner des Bestands. Bei einem bereits vorhandenen Dateinamen erhält die neue Datei einen Zusatz, etwa `Urlaub (2).mp4`. Der Medien-Worker importiert die gespeicherten Videos und erstellt die Titelbilder.
+Bei weiteren Starts und Updates beide Compose-Dateien angeben. In der Videothek auf **Videos hochladen** klicken, den Zielbestand wählen und eine oder mehrere Videodateien auswählen. Die App setzt für Videodateien kein Größenlimit. Sie speichert die Dateien direkt im NAS-Ordner des Bestands. Bei einem bereits vorhandenen Dateinamen erhält die neue Datei einen Zusatz, etwa `Urlaub (2).mp4`. Der Medien-Worker importiert die gespeicherten Videos und erstellt die Titelbilder. Nach erfolgreichem Import stellt er jedes hochgeladene Video automatisch in die Warteschlange für die Szenenanalyse. Unter **Aufträge** ist der Status sichtbar. Ist Bellatrix offline, wartet der Auftrag bis zum nächsten Worker-Start. **Ordner einlesen** löst keine automatische Analyse aus.
 
 ## Bellatrix
 
