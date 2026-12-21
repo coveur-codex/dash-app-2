@@ -130,7 +130,7 @@ class SetupUploadTests(TestCase):
             with patch("library.media.duration_ms", return_value=3000), patch(
                 "library.media.create_preview", side_effect=poster
             ):
-                tasks.scan(*args)
+                tasks.scan(*args, auto_analyze=False)
                 self.assertFalse(ProcrastinateJob.objects.exists())
                 (root / "second.mp4").write_bytes(b"video")
                 for name in ("first.mp4", "first.mp4", "second.mp4", "missing.mp4"):
@@ -141,6 +141,57 @@ class SetupUploadTests(TestCase):
                 Video.objects.filter(analyses__job_id__in=jobs.values("pk")).values_list("relative_path", flat=True),
                 ["first.mp4", "second.mp4"],
             )
+
+    def test_scan_form_defaults_to_analysis_and_allows_legacy_import(self):
+        from django.urls import reverse
+        from procrastinate.contrib.django.models import ProcrastinateJob
+
+        self.client.force_login(self.editor)
+        legacy = Collection.objects.create(tenant=self.tenant, name="Legacy", folder="legacy")
+        for collection, data, expected in ((self.collection, {}, True), (legacy, {"skip_analysis": "on"}, False)):
+            url = reverse("scan", args=[self.tenant.slug, collection.pk])
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            collection.refresh_from_db()
+            job = ProcrastinateJob.objects.get(pk=collection.scan_job_id, task_name="library.scan")
+            self.assertIs(job.args["auto_analyze"], expected)
+
+    def test_scan_queues_each_available_version_once(self):
+        from . import tasks
+        from .models import Analysis
+
+        with TemporaryDirectory() as directory, self.settings(
+            VIDEOS_ROOT=Path(directory), PREVIEWS_ROOT=Path(directory) / "previews",
+        ):
+            root = Path(directory) / self.collection.folder
+            root.mkdir()
+            for name in ("old.mp4", "new.mp4", "broken.mp4"):
+                (root / name).write_bytes(b"video")
+
+            def poster(source, destination, position):
+                if source.name == "broken.mp4":
+                    raise ValueError("Invalid video")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"jpeg")
+
+            args = (str(self.tenant.pk), str(self.collection.pk))
+            with patch("library.media.duration_ms", return_value=3000), patch(
+                "library.media.create_preview", side_effect=poster
+            ):
+                tasks.index_video(self.tenant.pk, self.collection, "old.mp4")
+                tasks.scan(*args)
+                self.assertCountEqual(
+                    Analysis.objects.values_list("video__relative_path", flat=True), ["old.mp4", "new.mp4"]
+                )
+                old = Analysis.objects.get(video__relative_path="old.mp4")
+                old.job_id = None
+                old.published = True
+                old.save()
+                tasks.scan(*args)
+                self.assertEqual(Analysis.objects.count(), 2)
+                (root / "old.mp4").write_bytes(b"changed")
+                tasks.scan(*args)
+                self.assertEqual(Analysis.objects.count(), 3)
+                self.assertEqual(old.video.analyses.values("version").distinct().count(), 2)
 
     def test_setup_only_allows_superuser(self):
         self.client.force_login(self.editor)

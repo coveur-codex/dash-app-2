@@ -159,7 +159,10 @@ def job_list(request, membership):
 def start_scan(request, membership, collection_id):
     editor(membership)
     collection = get_object_or_404(Collection, pk=collection_id, tenant_id=membership.tenant_id)
-    tasks.enqueue_scan(membership.tenant_id, collection, previews_only=request.POST.get("action") == "previews")
+    tasks.enqueue_scan(
+        membership.tenant_id, collection, previews_only=request.POST.get("action") == "previews",
+        auto_analyze="skip_analysis" not in request.POST,
+    )
     return redirect("jobs", tenant=membership.tenant.slug)
 
 

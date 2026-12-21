@@ -13,7 +13,7 @@ Mandantenfähige Videothek mit lokalem WeMM. Der Home-Server betreibt Web-App, M
    docker compose run --rm migrate python manage.py createsuperuser
    ```
 
-Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Zugänge einrichten. Bestandsordner sind relativ zu `VIDEO_DIR`. Unter **Aufträge** können Mitglieder mit Bearbeitungsrechten den gewählten Ordner einlesen.
+Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Zugänge einrichten. Bestandsordner sind relativ zu `VIDEO_DIR`. Unter **Aufträge** können Mitglieder mit Bearbeitungsrechten den gewählten Ordner einlesen. **Ordner einlesen** stellt jedes erfolgreich importierte Video sofort in die Warteschlange für die Szenenanalyse. Das gilt auch für bereits bekannte Videos ohne Analyse. Laufende, wartende oder veröffentlichte Analysen derselben Dateiversion werden übersprungen. Geänderte Dateien und fehlgeschlagene Analysen werden beim nächsten Einlesen berücksichtigt.
 
 Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_ALLOWED_HOSTS` eintragen. `PORT` bestimmt den veröffentlichten Port, zum Beispiel `PORT=8080`. Nach einer Änderung `docker compose up -d` ausführen. `docker compose ps -a` zeigt den Zustand, `docker compose port web 8080` die tatsächlich veröffentlichte Adresse. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
 
@@ -35,7 +35,7 @@ Der gewählte Ordner muss auf dem NAS existieren. Die Container-UID `10001` brau
 docker compose -f compose.yaml -f compose.uploads.yaml up -d --build
 ```
 
-Bei weiteren Starts und Updates beide Compose-Dateien angeben. In der Videothek auf **Videos hochladen** klicken, den Zielbestand wählen und eine oder mehrere Videodateien auswählen. Die App setzt für Videodateien kein Größenlimit. Sie speichert die Dateien direkt im NAS-Ordner des Bestands. Bei einem bereits vorhandenen Dateinamen erhält die neue Datei einen Zusatz, etwa `Urlaub (2).mp4`. Der Medien-Worker importiert die gespeicherten Videos und erstellt die Titelbilder. Nach erfolgreichem Import stellt er jedes hochgeladene Video automatisch in die Warteschlange für die Szenenanalyse. Unter **Aufträge** ist der Status sichtbar. Ist Bellatrix offline, wartet der Auftrag bis zum nächsten Worker-Start. **Ordner einlesen** löst keine automatische Analyse aus.
+Bei weiteren Starts und Updates beide Compose-Dateien angeben. In der Videothek auf **Videos hochladen** klicken, den Zielbestand wählen und eine oder mehrere Videodateien auswählen. Die App setzt für Videodateien kein Größenlimit. Sie speichert die Dateien direkt im NAS-Ordner des Bestands. Bei einem bereits vorhandenen Dateinamen erhält die neue Datei einen Zusatz, etwa `Urlaub (2).mp4`. Der Medien-Worker importiert die gespeicherten Videos und erstellt die Titelbilder. Nach erfolgreichem Import stellt er jedes hochgeladene Video automatisch in die Warteschlange für die Szenenanalyse. Unter **Aufträge** ist der Status sichtbar. Ist Bellatrix offline, wartet der Auftrag bis zum nächsten Worker-Start.
 
 ## Bellatrix
 
@@ -66,7 +66,7 @@ Für die erste Version gelten die Kontextgrenzen des vorhandenen WeMM-Adapters. 
 
 ## Vorhandene v1-Ergebnisse übernehmen
 
-Zuerst den Zielbestand in v2 einlesen. Die Bestands-ID liefert `provision_library`. `LEGACY_DB_URL` im aufrufenden Prozess bereitstellen. Die alte Datenbank ist aus dem Migrationscontainer erreichbar und wird nur gelesen. Zuerst einen Testlauf durchführen:
+Zuerst unter **Aufträge** die Option **Ohne automatische Szenenanalyse** aktivieren und den Zielbestand in v2 einlesen. Vorhandene Analyseaufträge blockieren die Übernahme für die jeweilige Dateiversion. Die Bestands-ID liefert `provision_library`. `LEGACY_DB_URL` im aufrufenden Prozess bereitstellen. Die alte Datenbank ist aus dem Migrationscontainer erreichbar und wird nur gelesen. Zuerst einen Testlauf durchführen:
 
 ```sh
 docker compose run --rm -e LEGACY_DB_URL migrate python manage.py import_legacy \

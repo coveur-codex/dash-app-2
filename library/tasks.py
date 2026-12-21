@@ -25,12 +25,13 @@ def is_active(job_id):
     return bool(job_id and ProcrastinateJob.objects.filter(pk=job_id, status__in=ACTIVE).exists())
 
 
-def enqueue_scan(tenant_id, collection, *, previews_only=False):
+def enqueue_scan(tenant_id, collection, *, previews_only=False, auto_analyze=True):
     collection = Collection.objects.select_for_update().get(pk=collection.pk)
     if is_active(collection.scan_job_id):
         return False
     task = repair_previews if previews_only else scan
-    collection.scan_job_id = task.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk))
+    options = {} if previews_only else {"auto_analyze": auto_analyze}
+    collection.scan_job_id = task.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk), **options)
     collection.scan_note = "Szenenbilder prüfen" if previews_only else ""
     collection.save(update_fields=["scan_job_id", "scan_note"])
     return True
@@ -44,8 +45,10 @@ def job_connection():
 
 def enqueue_analysis(tenant_id, video, repeat=False):
     video = Video.objects.select_for_update().get(pk=video.pk)
-    last = video.analyses.filter(version=video.version).order_by("-created_at").first()
-    if not video.available or (last and (is_active(last.job_id) or (last.published and not repeat))):
+    runs = video.analyses.filter(version=video.version)
+    if not video.available or (not repeat and runs.filter(published=True).exists()):
+        return False
+    if ProcrastinateJob.objects.filter(pk__in=runs.values("job_id"), status__in=ACTIVE).exists():
         return False
     run = Analysis.objects.create(
         video=video, version=video.version, model=omni.MODEL, prompt_version=omni.PROMPT_VERSION
@@ -62,7 +65,7 @@ def enqueue_analysis(tenant_id, video, repeat=False):
 def index_video(tenant_id, collection, relative):
     path = media.safe_path(media.collection_root(collection), relative)
     if not path.is_file():
-        return False
+        return None
     version, size = media.fingerprint(path)
     with tenant_scope(tenant_id):
         current = Video.objects.filter(collection=collection, relative_path=relative).first()
@@ -71,7 +74,7 @@ def index_video(tenant_id, collection, relative):
             if media.reuse_preview(poster_path):
                 if not current.available:
                     Video.objects.filter(pk=current.pk).update(available=True)
-                return True
+                return current
         video, _ = Video.objects.update_or_create(
             collection=collection, relative_path=relative, defaults={
                 "version": version, "size_bytes": size, "available": True,
@@ -93,14 +96,19 @@ def index_video(tenant_id, collection, relative):
     except FILE_ERRORS:
         note = "Metadaten oder Vorschaubild konnten nicht gelesen werden."
     with tenant_scope(tenant_id):
-        Video.objects.filter(pk=video.pk, version=version).update(
+        updated = Video.objects.filter(pk=video.pk, version=version).update(
             duration_ms=duration, poster_ms=poster, note=note,
         )
-    return poster is not None
+    return video if updated and poster is not None else None
+
+
+def queue_imported_video(tenant_id, video):
+    with tenant_scope(tenant_id):
+        return enqueue_analysis(tenant_id, video)
 
 
 @app.task(name="library.scan", queue="media", retry=IO_RETRY)
-def scan(tenant_id, collection_id):
+def scan(tenant_id, collection_id, auto_analyze=True):
     with tenant_scope(tenant_id):
         collection = Collection.objects.get(pk=collection_id)
     try:
@@ -108,13 +116,16 @@ def scan(tenant_id, collection_id):
         if not root.is_dir():
             raise OSError("Medienverzeichnis nicht verfügbar.")
         found = set()
-        failures = 0
+        failures = queued = 0
         for relative in media.video_paths(root):
             try:
-                success = index_video(tenant_id, collection, relative)
+                video = index_video(tenant_id, collection, relative)
             except (OSError, ValueError):
-                success = False
-            failures += not success
+                video = None
+            if video is None:
+                failures += 1
+            elif auto_analyze:
+                queued += queue_imported_video(tenant_id, video)
             found.add(relative)
         with tenant_scope(tenant_id):
             present = Video.objects.filter(collection=collection, available=True)
@@ -122,7 +133,7 @@ def scan(tenant_id, collection_id):
                 if video.relative_path not in found:
                     Video.objects.filter(pk=video.pk).update(available=False)
             Collection.objects.filter(pk=collection_id).update(
-                scan_note=f"{len(found)} Videos gefunden, {failures} ohne fertige Vorschau."
+                scan_note=f"{len(found)} Videos gefunden, {queued} zur Analyse hinzugefügt, {failures} ohne fertige Vorschau."
             )
     except (OSError, ValueError):
         with tenant_scope(tenant_id):
@@ -272,9 +283,8 @@ async def recover_stalled(timestamp):
 def index_upload(tenant_id, collection_id, relative):
     with tenant_scope(tenant_id):
         collection = Collection.objects.get(pk=collection_id, tenant_id=tenant_id)
-    if not index_video(tenant_id, collection, relative):
+    video = index_video(tenant_id, collection, relative)
+    if video is None:
         logger.warning("Upload in Bestand %s konnte nicht für die Analyse importiert werden.", collection_id)
         return
-    with tenant_scope(tenant_id):
-        video = Video.objects.get(collection=collection, relative_path=relative)
-        enqueue_analysis(tenant_id, video)
+    queue_imported_video(tenant_id, video)
