@@ -1,0 +1,5 @@
+Django==5.2.20
+gunicorn==25.3.0
+procrastinate[django]==3.12.0
+psycopg[binary]==3.3.10
+whitenoise==6.12.0

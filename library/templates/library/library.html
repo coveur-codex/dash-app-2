@@ -1,0 +1,53 @@
+{% extends "library/base.html" %}
+{% block title %}Videos{% endblock %}
+{% block content %}
+<div class="heading">
+  <div><h1>Videos</h1><p class="subtle">{{ page.paginator.count }} Videos</p></div>
+  <a class="button" href="{% url 'jobs' member.tenant.slug %}">Bestände &amp; Import</a>
+</div>
+<form method="get" class="filters panel">
+  <label class="grow">Dateiname <input name="q" value="{{ query }}" placeholder="Videos suchen"></label>
+  <label>Bestand
+    <select name="bestand">
+      <option value="">Alle Bestände</option>
+      {% for item in collections %}<option value="{{ item.pk }}" {% if item == collection %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Bewertung
+    <select name="sterne">
+      <option value="">Alle</option>
+      {% for value in "12345" %}<option value="{{ value }}" {% if value == stars %}selected{% endif %}>{{ value }} ★</option>{% endfor %}
+      <option value="ohne" {% if stars == 'ohne' %}selected{% endif %}>Ohne Bewertung</option>
+    </select>
+  </label>
+  <button class="primary" type="submit">Suchen</button>
+</form>
+{% if member.editor and page.object_list %}
+<form id="analysis-selection" method="post" action="{% url 'bulk' member.tenant.slug %}" class="actions">
+  {% csrf_token %}
+  <button type="submit" disabled>Auswahl analysieren</button>
+</form>
+{% endif %}
+<div class="grid">
+{% for video in page %}
+  <article class="card">
+    <a class="image-link" href="{% url 'video' member.tenant.slug video.pk %}" aria-label="{{ video.name }}">
+      {% if video.poster_ms != None %}
+      <img src="{% url 'poster' member.tenant.slug video.pk video.version %}" alt="" loading="lazy" decoding="async">
+      {% else %}<span class="placeholder" aria-hidden="true">▶</span>{% endif %}
+    </a>
+    <div class="card-body">
+      <a class="tile-title" href="{% url 'video' member.tenant.slug video.pk %}">{{ video.name }}</a>
+      <div class="tile-info">
+        <span>{{ video.collection.name }}</span>
+        {% if video.stars %}<span class="stars">{{ video.stars }} ★</span>{% endif %}
+      </div>
+      {% if member.editor %}<label class="selection"><input type="checkbox" form="analysis-selection" name="videos" value="{{ video.pk }}"> Für Analyse auswählen</label>{% endif %}
+    </div>
+  </article>
+{% empty %}
+  <p class="empty">Keine Videos für diese Auswahl.</p>
+{% endfor %}
+</div>
+{% include "library/pagination.html" %}
+{% endblock %}

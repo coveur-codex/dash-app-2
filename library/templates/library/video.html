@@ -1,0 +1,45 @@
+{% extends "library/base.html" %}
+{% block title %}{{ video.name }}{% endblock %}
+{% block content %}
+<a class="subtle" href="{% url 'library' member.tenant.slug %}">← Videos</a>
+<div class="heading detail">
+  <div><h1>{{ video.name }}</h1><p class="subtle">{{ video.collection.name }}</p></div>
+  {% if member.editor %}
+  <form method="post" action="{% url 'analyze' member.tenant.slug video.pk %}">{% csrf_token %}
+    <button class="primary" type="submit" {% if pending %}disabled{% endif %}>Video analysieren</button>
+  </form>
+  {% endif %}
+</div>
+<div class="detail-grid">
+  <div>
+    {% url 'stream' member.tenant.slug video.pk as file_url %}
+    <video id="player" controls playsinline preload="none" src="{{ file_url }}{% if start %}#t={{ start }}{% endif %}" {% if video.poster_ms != None %}poster="{% url 'poster' member.tenant.slug video.pk video.version %}"{% endif %}></video>
+    <div class="panel video-meta">
+      {% if member.editor %}
+      <form method="post" action="{% url 'rate' member.tenant.slug video.pk %}" class="rating">
+        {% csrf_token %}
+        {% for value in "12345" %}<button type="submit" name="sterne" value="{{ value }}" aria-label="{{ value }} Sterne" {% if value|add:0 <= video.stars %}class="rated"{% endif %}>★</button>{% endfor %}
+        {% if video.stars %}<button type="submit" name="sterne" value="0">Entfernen</button>{% endif %}
+      </form>
+      {% elif video.stars %}<span class="stars">{{ video.stars }} ★</span>{% endif %}
+      {% if status %}<p>Analyse · {{ status }}{% if latest.note %} · {{ latest.note }}{% endif %}</p>{% endif %}
+      {% if video.note %}<p>{{ video.note }}</p>{% endif %}
+    </div>
+  </div>
+  <section class="chapter-list">
+    <h2>Kapitel</h2>
+    {% for chapter in scenes %}
+      <article class="panel chapter" {% if chapter == selected %}aria-current="true"{% endif %}>
+        <a class="chapter-select" href="?kapitel={{ chapter.pk }}" data-seek="{{ chapter.start_ms }}">
+          {% if chapter.preview_ms != None %}<img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy">{% endif %}
+          <span><span class="chapter-time">{{ chapter.start_time }}</span> {{ chapter.title }}</span>
+        </a>
+        <p>{{ chapter.description }}</p>
+        {% include "library/tags.html" %}
+      </article>
+    {% empty %}
+      <p class="empty">Für diese Dateiversion liegen noch keine Kapitel vor.</p>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

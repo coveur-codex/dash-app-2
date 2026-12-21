@@ -1,0 +1,223 @@
+import subprocess
+
+from django.conf import settings
+from django.db import connection
+from django.db.models import F
+from django.utils import timezone
+from procrastinate import RetryStrategy
+from procrastinate.contrib.django import app
+from procrastinate.contrib.django.django_connector import DjangoConnector
+from procrastinate.contrib.django.models import ProcrastinateJob
+from procrastinate.jobs import Status
+
+from . import media, omni
+from .models import Analysis, Chapter, Collection, Video
+from .scope import tenant_scope
+
+ACTIVE = ("todo", "doing")
+IO_RETRY = RetryStrategy(max_attempts=3, wait=15, exponential_wait=2, retry_exceptions={OSError})
+FILE_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def is_active(job_id):
+    return bool(job_id and ProcrastinateJob.objects.filter(pk=job_id, status__in=ACTIVE).exists())
+
+
+def enqueue_scan(tenant_id, collection):
+    collection = Collection.objects.select_for_update().get(pk=collection.pk)
+    if is_active(collection.scan_job_id):
+        return False
+    collection.scan_job_id = scan.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk))
+    collection.scan_note = ""
+    collection.save(update_fields=["scan_job_id", "scan_note"])
+    return True
+
+
+def enqueue_analysis(tenant_id, video, repeat=False):
+    video = Video.objects.select_for_update().get(pk=video.pk)
+    last = video.analyses.filter(version=video.version).order_by("-created_at").first()
+    if not video.available or (last and (is_active(last.job_id) or (last.published and not repeat))):
+        return False
+    run = Analysis.objects.create(
+        video=video, version=video.version, model=omni.MODEL, prompt_version=omni.PROMPT_VERSION
+    )
+    run.job_id = analyze.configure(lock="bellatrix-gpu", lock_mode="mutex").defer(
+        tenant_id=str(tenant_id), run_id=str(run.pk)
+    )
+    run.save(update_fields=["job_id"])
+    return True
+
+
+def index_video(tenant_id, collection, relative):
+    path = media.safe_path(media.collection_root(collection), relative)
+    if not path.is_file():
+        return False
+    version, size = media.fingerprint(path)
+    with tenant_scope(tenant_id):
+        current = Video.objects.filter(collection=collection, relative_path=relative).first()
+        if current and current.version == version and current.poster_ms is not None:
+            poster_path = media.preview_path(tenant_id, current.pk, version, current.poster_ms)
+            if poster_path.is_file():
+                if not current.available:
+                    Video.objects.filter(pk=current.pk).update(available=True)
+                return True
+        video, _ = Video.objects.update_or_create(
+            collection=collection, relative_path=relative, defaults={
+                "version": version, "size_bytes": size, "available": True,
+                "duration_ms": None, "poster_ms": None, "note": "",
+            },
+        )
+
+    duration = None
+    poster = None
+    note = ""
+    try:
+        duration = media.duration_ms(path)
+        position = min(1500, duration // 3) if duration else 0
+        media.create_preview(path, media.preview_path(tenant_id, video.pk, version, position), position)
+        if media.fingerprint(path)[0] == version:
+            poster = position
+        else:
+            note = "Datei wurde beim Import verändert."
+    except FILE_ERRORS:
+        note = "Metadaten oder Vorschaubild konnten nicht gelesen werden."
+    with tenant_scope(tenant_id):
+        Video.objects.filter(pk=video.pk, version=version).update(
+            duration_ms=duration, poster_ms=poster, note=note,
+        )
+    return poster is not None
+
+
+@app.task(name="library.scan", queue="media", retry=IO_RETRY)
+def scan(tenant_id, collection_id):
+    with tenant_scope(tenant_id):
+        collection = Collection.objects.get(pk=collection_id)
+    try:
+        root = media.collection_root(collection)
+        if not root.is_dir():
+            raise OSError("Medienverzeichnis nicht verfügbar.")
+        found = set()
+        failures = 0
+        for relative in media.video_paths(root):
+            try:
+                success = index_video(tenant_id, collection, relative)
+            except (OSError, ValueError):
+                success = False
+            failures += not success
+            found.add(relative)
+        with tenant_scope(tenant_id):
+            present = Video.objects.filter(collection=collection, available=True)
+            for video in present.only("id", "relative_path").iterator():
+                if video.relative_path not in found:
+                    Video.objects.filter(pk=video.pk).update(available=False)
+            Collection.objects.filter(pk=collection_id).update(
+                scan_note=f"{len(found)} Videos gefunden, {failures} ohne fertige Vorschau."
+            )
+    except (OSError, ValueError):
+        with tenant_scope(tenant_id):
+            Collection.objects.filter(pk=collection_id).update(
+                scan_note="Das Medienverzeichnis konnte nicht vollständig gelesen werden."
+            )
+        raise
+
+
+def active_run(run_id):
+    return Analysis.objects.select_related("video__collection").get(pk=run_id)
+
+
+def publish(tenant_id, run_id, result, rows):
+    with tenant_scope(tenant_id):
+        run = active_run(run_id)
+        video = Video.objects.select_for_update().get(pk=run.video_id)
+        if run.finished_at:
+            return
+        if not video.available or run.version != video.version:
+            raise ValueError("Datei wurde während der Analyse verändert.")
+        video.analyses.filter(published=True).update(published=False)
+        Chapter.objects.bulk_create([Chapter(analysis=run, **row) for row in rows])
+        run.payload = result
+        run.finished_at = timezone.now()
+        run.published = True
+        run.note = f"{len(rows)} Kapitel"
+        run.save(update_fields=["payload", "finished_at", "published", "note"])
+        Video.objects.filter(pk=video.pk, duration_ms__isnull=True).update(
+            duration_ms=omni.milliseconds(result["duration"])
+        )
+        if any(row.get("preview_ms") is None for row in rows):
+            # The worker replaces the Django connector with a pool. Use the
+            # publishing transaction so the media queue only sees committed chapters.
+            database_connection = None if isinstance(app.connector, DjangoConnector) else connection.connection
+            chapter_previews.configure(connection=database_connection).defer(
+                tenant_id=str(tenant_id), run_id=str(run_id)
+            )
+
+
+@app.task(name="library.omni", queue="omni", retry=IO_RETRY)
+def analyze(tenant_id, run_id):
+    with tenant_scope(tenant_id):
+        run = active_run(run_id)
+        if run.finished_at:
+            return
+
+    def progress(note):
+        with tenant_scope(tenant_id):
+            Analysis.objects.filter(pk=run_id).update(note=note[:250])
+
+    try:
+        source = media.source_path(run.video)
+        if media.fingerprint(source)[0] != run.version:
+            raise ValueError("Quelldatei wurde geändert. Bestand erneut einlesen.")
+        with omni.local_source(source) as local:
+            result = omni.analyze(local, progress)
+            rows = omni.chapters(result)
+            if settings.OMNI_STAGE_ROOT and settings.PREVIEWS_ROOT.is_dir():
+                for row in rows:
+                    row["preview_ms"] = omni.chapter_preview(
+                        local, tenant_id, run.video_id, run.version, row
+                    )
+        if media.fingerprint(source)[0] != run.version:
+            raise ValueError("Datei wurde während der Analyse verändert.")
+        publish(tenant_id, run_id, result, rows)
+    except Exception as exc:
+        # Keep server paths and subprocess diagnostics out of the web interface.
+        progress({
+            OSError: "Datei vorübergehend nicht verfügbar.",
+            TimeoutError: "GPU-Speicher ist weiter belegt.",
+            FileNotFoundError: "Quelldatei oder WeMM-Laufzeit fehlt.",
+            subprocess.TimeoutExpired: "Zeitlimit der GPU-Analyse erreicht.",
+            RuntimeError: "WeMM konnte die Analyse nicht beenden. Worker-Protokoll prüfen.",
+            ValueError: "Dateiversion, Kontextlimit oder Kapitel prüfen. Details im Worker-Protokoll.",
+        }.get(type(exc), "Analyse fehlgeschlagen. Worker-Protokoll prüfen."))
+        raise
+
+
+@app.task(name="library.chapter_previews", queue="media", retry=IO_RETRY)
+def chapter_previews(tenant_id, run_id):
+    with tenant_scope(tenant_id):
+        run = Analysis.objects.select_related("video__collection").filter(
+            pk=run_id, published=True, version=F("video__version"), video__available=True,
+        ).first()
+        if run is None:
+            return
+        rows = list(run.chapters.filter(preview_ms__isnull=True).values("id", "start_ms", "end_ms"))
+
+    source = media.source_path(run.video)
+    if media.fingerprint(source)[0] != run.version:
+        return
+    for chapter in rows:
+        position = omni.chapter_preview(source, tenant_id, run.video_id, run.version, chapter)
+        if position is not None and media.fingerprint(source)[0] == run.version:
+            with tenant_scope(tenant_id):
+                Chapter.objects.filter(pk=chapter["id"]).update(preview_ms=position)
+
+
+@app.periodic(cron="*/2 * * * *", lock="library-stalled-recovery")
+@app.task(name="library.recover_stalled", queue="media")
+async def recover_stalled(timestamp):
+    manager = app.job_manager
+    for queue in ("media", "omni"):
+        for job in await manager.get_stalled_jobs(queue=queue, seconds_since_heartbeat=120):
+            if job.attempts < 3 and not job.abort_requested:
+                await manager.retry_job(job)
+            else:
+                await manager.finish_job(job, Status.ABORTED if job.abort_requested else Status.FAILED, delete_job=False)

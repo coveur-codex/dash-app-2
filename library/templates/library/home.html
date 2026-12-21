@@ -1,0 +1,12 @@
+{% extends "library/base.html" %}
+{% block title %}Mandanten{% endblock %}
+{% block content %}
+  <h1>Mandanten</h1>
+  <div class="grid">
+  {% for item in memberships %}
+    <a class="panel tile-title" href="{% url 'library' item.tenant.slug %}">{{ item.tenant.name }}</a>
+  {% empty %}
+    <p class="empty">Für dieses Konto ist kein Mandant eingerichtet.</p>
+  {% endfor %}
+  </div>
+{% endblock %}

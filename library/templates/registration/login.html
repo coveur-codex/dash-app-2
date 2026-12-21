@@ -1,0 +1,15 @@
+{% extends "library/base.html" %}
+{% block title %}Anmelden{% endblock %}
+{% block content %}
+<section class="panel login">
+  <h1>Anmelden</h1>
+  <form method="post" class="stack">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <label>Benutzername {{ form.username }}</label>
+    <label>Passwort {{ form.password }}</label>
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="primary" type="submit">Anmelden</button>
+  </form>
+</section>
+{% endblock %}

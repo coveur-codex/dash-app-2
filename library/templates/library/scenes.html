@@ -1,0 +1,40 @@
+{% extends "library/base.html" %}
+{% block title %}Szenen{% endblock %}
+{% block content %}
+<div class="heading">
+  <div><h1>Szenen</h1><p class="subtle">{{ page.paginator.count }} Kapitel</p></div>
+</div>
+<form method="get" class="filters panel">
+  <label class="grow">Kapiteltext <input name="q" value="{{ query }}" placeholder="Szenen auf Englisch suchen"></label>
+  <label>Tag-Gruppe
+    <select name="gruppe">
+      <option value="">Alle</option>
+      <option value="actions" {% if group == 'actions' %}selected{% endif %}>Handlungen</option>
+      <option value="objects" {% if group == 'objects' %}selected{% endif %}>Objekte</option>
+      <option value="people" {% if group == 'people' %}selected{% endif %}>Personen</option>
+      <option value="setting" {% if group == 'setting' %}selected{% endif %}>Umgebung</option>
+    </select>
+  </label>
+  <label>Tag <input name="tag" value="{{ tag }}" placeholder="Exakten Tag eingeben"></label>
+  <button type="submit" class="primary">Suchen</button>
+</form>
+<div class="grid scenes">
+{% for chapter in page %}
+  <article class="card">
+    <a class="image-link" href="{% url 'video' member.tenant.slug chapter.analysis.video_id %}?kapitel={{ chapter.pk }}">
+      {% if chapter.preview_ms != None %}
+      <img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy" decoding="async">
+      {% else %}<span class="placeholder" aria-hidden="true">▶</span>{% endif %}
+      <span class="timestamp">{{ chapter.start_time }}</span>
+    </a>
+    <div class="card-body">
+      <a class="tile-title" href="{% url 'video' member.tenant.slug chapter.analysis.video_id %}?kapitel={{ chapter.pk }}">{{ chapter.title }}</a>
+      <p class="subtle ellipsis">{{ chapter.analysis.video.name }}</p>
+      <p class="description">{{ chapter.description }}</p>
+      {% include "library/tags.html" %}
+    </div>
+  </article>
+{% empty %}<p class="empty">Keine Kapitel für diese Suche.</p>{% endfor %}
+</div>
+{% include "library/pagination.html" %}
+{% endblock %}

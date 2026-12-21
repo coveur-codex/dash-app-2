@@ -1,0 +1,7 @@
+{% if page.has_other_pages %}
+<nav class="pagination" aria-label="Seitennavigation">
+  {% if page.has_previous %}<a class="button" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}seite={{ page.previous_page_number }}">Zurück</a>{% endif %}
+  <span>Seite {{ page.number }} von {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="button" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}seite={{ page.next_page_number }}">Weiter</a>{% endif %}
+</nav>
+{% endif %}

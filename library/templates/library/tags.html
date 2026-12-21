@@ -1,0 +1,5 @@
+<div class="tags">
+  {% for key, values in chapter.tags.items %}
+    {% for value in values|slice:":5" %}<a href="{% url 'scenes' member.tenant.slug %}?gruppe={{ key }}&amp;tag={{ value|urlencode }}">{{ value }}</a>{% endfor %}
+  {% endfor %}
+</div>

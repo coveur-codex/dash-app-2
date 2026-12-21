@@ -1,0 +1,32 @@
+{% load static %}
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Videothek{% endblock %} · Dash App</title>
+  <link rel="stylesheet" href="{% static 'library/site.css' %}">
+  <script src="{% static 'library/site.js' %}" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="{% url 'home' %}"><span class="brand-icon" aria-hidden="true">▶</span> Dash App</a>
+      {% if member %}
+        <nav aria-label="Videothek">
+          <a {% if tab == 'videos' %}aria-current="page"{% endif %} href="{% url 'library' member.tenant.slug %}">Videos</a>
+          <a {% if tab == 'scenes' %}aria-current="page"{% endif %} href="{% url 'scenes' member.tenant.slug %}">Szenen</a>
+          <a {% if tab == 'jobs' %}aria-current="page"{% endif %} href="{% url 'jobs' member.tenant.slug %}">Aufträge</a>
+        </nav>
+      {% endif %}
+      {% if user.is_authenticated %}
+        <div class="account">
+          {% if member %}<a href="{% url 'home' %}" title="Mandanten"> {{ member.tenant.name }} </a>{% endif %}
+          <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit" class="text">Abmelden</button></form>
+        </div>
+      {% endif %}
+    </div>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

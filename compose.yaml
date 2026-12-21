@@ -1,0 +1,77 @@
+x-app: &app
+  build:
+    context: .
+    target: web
+  image: dash-app-2:local
+x-db-env: &db-env
+  DB_HOST: db
+  DB_NAME: dash2
+  DASH_SECRET_KEY: "${DASH_SECRET_KEY:?DASH_SECRET_KEY fehlt}"
+
+services:
+  db:
+    image: postgres:18-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dash2
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt}"
+    volumes:
+      - daten:/var/lib/postgresql
+    ports:
+      - "${DB_BIND:-127.0.0.1}:${DB_EXTERNAL_PORT:-5544}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dash2"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *db-env
+      DB_USER: postgres
+      DB_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt}"
+      APP_DB_PASSWORD: "${APP_DB_PASSWORD:?APP_DB_PASSWORD fehlt}"
+    command: ["python", "manage.py", "prepare_database"]
+
+  web:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: &runtime
+      <<: *db-env
+      DB_USER: dash2_app
+      DB_PASSWORD: "${APP_DB_PASSWORD:?APP_DB_PASSWORD fehlt}"
+      DASH_ALLOWED_HOSTS: "${DASH_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      DASH_CSRF_ORIGINS: "${DASH_CSRF_ORIGINS:-}"
+      DASH_HTTPS: "${DASH_HTTPS:-0}"
+      VIDEOS_ROOT: /videos
+      PREVIEWS_ROOT: /previews
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${PORT:-8182}:8080"
+    volumes:
+      - "${VIDEO_DIR:?VIDEO_DIR fehlt}:/videos:ro"
+      - "${PREVIEW_DIR:?PREVIEW_DIR fehlt}:/previews:ro"
+
+  media:
+    build:
+      context: .
+      target: media
+    image: dash-app-2-media:local
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: *runtime
+    volumes:
+      - "${VIDEO_DIR:?VIDEO_DIR fehlt}:/videos:ro"
+      - "${PREVIEW_DIR:?PREVIEW_DIR fehlt}:/previews"
+    command: ["python", "manage.py", "procrastinate", "worker", "--queues", "media", "--concurrency", "1"]
+
+volumes:
+  daten:

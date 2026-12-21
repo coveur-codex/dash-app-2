@@ -1,0 +1,302 @@
+import mimetypes
+import re
+from uuid import UUID
+from functools import wraps
+
+from django.contrib.auth.decorators import login_required
+from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
+from django.core.paginator import Paginator
+from django.db.models import F, Q
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST, require_safe
+from procrastinate.contrib.django.models import ProcrastinateJob
+
+from . import media, tasks, wemm
+from .models import Analysis, Chapter, Collection, Membership, Video
+from .scope import tenant_scope, user_scope
+
+STATUSES = {
+    "todo": "Wartet", "doing": "Läuft", "succeeded": "Fertig", "failed": "Fehlgeschlagen",
+    "cancelled": "Abgebrochen", "aborted": "Unterbrochen",
+}
+RANGE_PATTERN = re.compile(r"bytes=(\d{0,19})-(\d{0,19})")
+
+
+def member_view(view):
+    @wraps(view)
+    @login_required
+    def wrapped(request, tenant, *args, **kwargs):
+        with user_scope(request.user.pk):
+            membership = get_object_or_404(
+                Membership.objects.select_related("tenant"), user=request.user, tenant__slug=tenant
+            )
+            with tenant_scope(membership.tenant_id):
+                return view(request, membership, *args, **kwargs)
+    return wrapped
+
+
+def editor(membership):
+    if not membership.editor:
+        raise Http404
+
+
+def current_chapters(tenant_id):
+    return Chapter.objects.filter(
+        analysis__published=True, analysis__version=F("analysis__video__version"),
+        analysis__video__available=True, analysis__video__collection__tenant_id=tenant_id,
+    )
+
+
+def page(request, values):
+    pagination = Paginator(values, 24).get_page(request.GET.get("seite"))
+    filters = request.GET.copy()
+    filters.pop("seite", None)
+    return {"page": pagination, "query_string": filters.urlencode()}
+
+
+@login_required
+@require_safe
+def home(request):
+    with user_scope(request.user.pk):
+        memberships = list(Membership.objects.filter(user=request.user).select_related("tenant"))
+    if len(memberships) == 1:
+        return redirect("library", tenant=memberships[0].tenant.slug)
+    return render(request, "library/home.html", {"memberships": memberships})
+
+
+@member_view
+@require_safe
+def library(request, membership):
+    query = request.GET.get("q", "").strip()[:250]
+    collection_id = request.GET.get("bestand")
+    stars = request.GET.get("sterne")
+    collections = Collection.objects.filter(tenant_id=membership.tenant_id).order_by("name")
+    videos = Video.objects.filter(available=True, collection__tenant_id=membership.tenant_id).select_related("collection").order_by("-added_at", "id")
+    selection = None
+    if collection_id:
+        try:
+            selection = get_object_or_404(collections, pk=UUID(collection_id))
+        except (ValueError, TypeError):
+            raise Http404 from None
+        videos = videos.filter(collection=selection)
+    if query:
+        videos = videos.filter(relative_path__icontains=query)
+    if stars == "ohne":
+        videos = videos.filter(stars__isnull=True)
+    if stars and stars in "12345" and len(stars) == 1:
+        videos = videos.filter(stars=int(stars))
+    return render(request, "library/library.html", {
+        "member": membership, "collections": collections, "collection": selection, "query": query,
+        "stars": stars, "tab": "videos", **page(request, videos),
+    })
+
+
+@member_view
+@require_safe
+def scene_search(request, membership):
+    query = request.GET.get("q", "").strip()[:250]
+    tag = request.GET.get("tag", "").strip().casefold()[:120]
+    group = request.GET.get("gruppe", "")
+    scenes = current_chapters(membership.tenant_id).select_related("analysis__video")
+    if query:
+        vector = SearchVector("search_text", config="english")
+        terms = SearchQuery(query, config="english", search_type="websearch")
+        scenes = scenes.annotate(document=vector, rank=SearchRank(vector, terms)).filter(document=terms)
+        scenes = scenes.order_by("-rank", "-analysis__finished_at", "id")
+    else:
+        scenes = scenes.order_by("-analysis__finished_at", "position", "id")
+    if tag:
+        groups = [group] if group in wemm.FIELDS else wemm.FIELDS
+        matches = Q()
+        for category in groups:
+            matches |= Q(tags__contains={category: [tag]})
+        scenes = scenes.filter(matches)
+    return render(request, "library/scenes.html", {
+        "member": membership, "query": query, "tag": tag, "group": group,
+        "tab": "scenes", **page(request, scenes),
+    })
+
+
+@member_view
+@require_safe
+def video_detail(request, membership, video_id):
+    video = get_object_or_404(Video.objects.select_related("collection"), pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
+    scenes = current_chapters(membership.tenant_id).filter(analysis__video=video).order_by("position")
+    chapter_id = request.GET.get("kapitel", "")
+    selected = scenes.filter(pk=int(chapter_id)).first() if chapter_id.isdecimal() and len(chapter_id) < 19 else None
+    latest = video.analyses.filter(version=video.version).order_by("-created_at").first()
+    status = None
+    if latest and latest.job_id:
+        status = ProcrastinateJob.objects.filter(pk=latest.job_id).values_list("status", flat=True).first()
+    return render(request, "library/video.html", {
+        "member": membership, "video": video, "scenes": scenes, "selected": selected,
+        "start": f"{selected.start_ms / 1000:.3f}" if selected else "",
+        "latest": latest, "status": STATUSES.get(status), "pending": status in tasks.ACTIVE,
+        "tab": "videos",
+    })
+
+
+@member_view
+@require_safe
+def job_list(request, membership):
+    collections = list(Collection.objects.filter(tenant_id=membership.tenant_id).order_by("name"))
+    runs = list(Analysis.objects.filter(video__collection__tenant_id=membership.tenant_id).select_related("video").order_by("-created_at")[:100])
+    ids = {run.job_id for run in runs if run.job_id}
+    ids.update(collection.scan_job_id for collection in collections if collection.scan_job_id)
+    statuses = dict(ProcrastinateJob.objects.filter(pk__in=ids).values_list("id", "status"))
+    return render(request, "library/jobs.html", {
+        "member": membership, "tab": "jobs",
+        "collections": [(item, STATUSES.get(statuses.get(item.scan_job_id))) for item in collections],
+        "runs": [(item, STATUSES.get(statuses.get(item.job_id), "Übernommen")) for item in runs],
+    })
+
+
+@member_view
+@require_POST
+def start_scan(request, membership, collection_id):
+    editor(membership)
+    collection = get_object_or_404(Collection, pk=collection_id, tenant_id=membership.tenant_id)
+    tasks.enqueue_scan(membership.tenant_id, collection)
+    return redirect("jobs", tenant=membership.tenant.slug)
+
+
+@member_view
+@require_POST
+def start_analysis(request, membership, video_id):
+    editor(membership)
+    video = get_object_or_404(Video, pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
+    tasks.enqueue_analysis(membership.tenant_id, video, repeat=True)
+    return redirect("video", tenant=membership.tenant.slug, video_id=video.pk)
+
+
+@member_view
+@require_POST
+def bulk_analysis(request, membership):
+    editor(membership)
+    ids = request.POST.getlist("videos")
+    try:
+        selected = {UUID(value) for value in ids}
+    except ValueError:
+        return HttpResponseBadRequest("Ungültige Videoauswahl.")
+    if not ids or len(ids) > 24:
+        return HttpResponseBadRequest("Bitte bis zu 24 Videos auswählen.")
+    videos = list(Video.objects.filter(
+        pk__in=selected, available=True, collection__tenant_id=membership.tenant_id
+    ).order_by("id"))
+    if len(videos) != len(selected):
+        raise Http404
+    for video in videos:
+        tasks.enqueue_analysis(membership.tenant_id, video)
+    return redirect("jobs", tenant=membership.tenant.slug)
+
+
+@member_view
+@require_POST
+def rate(request, membership, video_id):
+    editor(membership)
+    raw = request.POST.get("sterne", "")
+    if len(raw) != 1 or raw not in "012345":
+        return HttpResponseBadRequest("Ungültige Bewertung.")
+    video = get_object_or_404(Video, pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
+    Video.objects.filter(pk=video.pk).update(stars=int(raw) or None)
+    return redirect("video", tenant=membership.tenant.slug, video_id=video.pk)
+
+
+def jpeg(path):
+    try:
+        response = FileResponse(path.open("rb"), content_type="image/jpeg")
+    except OSError:
+        raise Http404 from None
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@member_view
+@require_safe
+def poster(request, membership, video_id, version):
+    video = get_object_or_404(Video, pk=video_id, collection__tenant_id=membership.tenant_id, available=True, version=version)
+    if video.poster_ms is None:
+        raise Http404
+    return jpeg(media.preview_path(membership.tenant_id, video.pk, video.version, video.poster_ms))
+
+
+@member_view
+@require_safe
+def scene_preview(request, membership, chapter_id):
+    chapter = get_object_or_404(current_chapters(membership.tenant_id).select_related("analysis"), pk=chapter_id)
+    if chapter.preview_ms is None:
+        raise Http404
+    run = chapter.analysis
+    return jpeg(media.preview_path(membership.tenant_id, run.video_id, run.version, chapter.preview_ms))
+
+
+class VideoBytes:
+    def __init__(self, path, start, length):
+        self.file = path.open("rb")
+        self.file.seek(start)
+        self.remaining = length
+
+    def __iter__(self):
+        while self.remaining > 0:
+            chunk = self.file.read(min(self.remaining, 256 * 1024))
+            if not chunk:
+                break
+            self.remaining -= len(chunk)
+            yield chunk
+
+    def close(self):
+        self.file.close()
+
+
+def byte_range(header, size):
+    match = RANGE_PATTERN.fullmatch(header)
+    if not match or not size:
+        return None
+    first, last = match.groups()
+    if not first:
+        if not last or not int(last):
+            return None
+        return max(0, size - int(last)), size - 1
+    start, end = int(first), min(size - 1, int(last)) if last else size - 1
+    return (start, end) if start <= end else None
+
+
+@member_view
+@require_safe
+def stream(request, membership, video_id):
+    video = get_object_or_404(Video.objects.select_related("collection"), pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
+    try:
+        source = media.source_path(video)
+        version, size = media.fingerprint(source)
+    except (OSError, ValueError):
+        raise Http404 from None
+    if version != video.version or not source.is_file():
+        raise Http404
+    content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+    requested = request.headers.get("Range")
+    if requested:
+        interval = byte_range(requested, size)
+        if interval is None:
+            response = HttpResponse(status=416)
+            response["Content-Range"] = f"bytes */{size}"
+            return response
+        start, end = interval
+    else:
+        start, end = 0, size - 1
+    length = end - start + 1
+    status = 206 if requested else 200
+    try:
+        if request.method == "HEAD":
+            response = HttpResponse(status=status, content_type=content_type)
+        else:
+            body = VideoBytes(source, start, length)
+            response = StreamingHttpResponse(body, status=status, content_type=content_type)
+    except OSError:
+        raise Http404 from None
+    response["Content-Length"] = str(length)
+    response["Accept-Ranges"] = "bytes"
+    response["Cache-Control"] = "private, no-store"
+    if requested:
+        response["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return response
