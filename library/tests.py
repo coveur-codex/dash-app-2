@@ -122,7 +122,7 @@ class SetupUploadTests(TestCase):
             for name in ("first.mp4", "scan-only.mp4"):
                 (root / name).write_bytes(b"video")
 
-            def poster(source, destination, position):
+            def poster(source, destination, position, info):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(b"jpeg")
 
@@ -167,7 +167,7 @@ class SetupUploadTests(TestCase):
             for name in ("old.mp4", "new.mp4", "broken.mp4"):
                 (root / name).write_bytes(b"video")
 
-            def poster(source, destination, position):
+            def poster(source, destination, position, info):
                 if source.name == "broken.mp4":
                     raise ValueError("Invalid video")
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -360,6 +360,64 @@ class ScenePreviewTests(TestCase):
             self.collection.refresh_from_db()
             self.assertIn("1 fehlgeschlagen", self.collection.scan_note)
 
+    def test_hdr_upgrade_and_on_demand_playback(self):
+        import shutil
+        import subprocess
+        from django.urls import reverse
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import media, tasks
+
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("FFmpeg/FFprobe fehlt")
+        with TemporaryDirectory() as directory, self.settings(
+            VIDEOS_ROOT=Path(directory), PREVIEWS_ROOT=Path(directory) / "previews",
+        ):
+            source = media.source_path(self.video)
+            source.parent.mkdir()
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:duration=1",
+                "-c:v", "libx264", "-threads", "1", "-bsf:v",
+                "h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9",
+                str(source),
+            ], check=True)
+            self.video.version = self.run.version = media.fingerprint(source)[0]
+            self.video.poster_ms = 250
+            self.video.video_info = {"range": "HDR · PQ"}
+            self.video.save()
+            self.run.save()
+            self.chapter.preview_ms = 500
+            self.chapter.save()
+            paths = [media.preview_path(self.tenant.pk, self.video.pk, self.video.version, ms)
+                     for ms in (250, 500)]
+            for ms, path in zip((250, 500), paths):
+                media.create_preview(source, path, ms)
+            before = [path.read_bytes() for path in paths]
+            tasks.fill_video_info(self.tenant.pk, [self.video.pk])
+            self.video.refresh_from_db()
+            self.assertEqual(self.video.video_info["transfer"], "smpte2084")
+            for path, old in zip(paths, before):
+                self.assertTrue(path.read_bytes().startswith(b"\xff\xd8"))
+                self.assertNotEqual(path.read_bytes(), old)
+            with patch("library.media.create_preview") as create:
+                tasks.fill_video_info(self.tenant.pk, [self.video.pk])
+                create.assert_not_called()
+            self.assertFalse(ProcrastinateJob.objects.exists())
+            args = [self.tenant.slug, self.video.pk]
+            detail = reverse("video", args=args)
+            self.assertContains(self.client.get(detail), "SDR-Vorschau erstellen")
+            for _ in range(2):
+                self.assertEqual(self.client.post(reverse("start-sdr", args=args)).status_code, 302)
+            job = ProcrastinateJob.objects.get(task_name="library.sdr_copy")
+            tasks.sdr_copy(**job.args)
+            sdr = media.sdr_path(self.tenant.pk, self.video)
+            self.assertEqual(media.probe_video(sdr)[1]["range"], "SDR")
+            self.assertEqual(media.fingerprint(source)[0], self.video.version)
+            self.assertContains(self.client.get(detail + "?farbe=sdr"), "datei/?farbe=sdr")
+            url = reverse("stream", args=args) + "?farbe=sdr"
+            response = self.client.get(url, HTTP_RANGE="bytes=4-15")
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(b"".join(response.streaming_content), sdr.read_bytes()[4:16])
+
     def test_extract_and_restore_scene_jpeg(self):
         import shutil
         import subprocess
@@ -474,6 +532,16 @@ class AnalysisFeatureTests(TestCase):
 
 
 class LocalMediaTests(SimpleTestCase):
+    def test_display_filters(self):
+        from .media import display_filter
+
+        for transfer in ("smpte2084", "arib-std-b67"):
+            graph = display_filter({"transfer": transfer})
+            self.assertIn(f"tin={transfer}", graph)
+            self.assertIn("tonemap=mobius", graph)
+        for transfer in ("bt709", "unknown", None):
+            self.assertNotIn("tonemap", display_filter({"transfer": transfer}))
+
     def test_transfer_metadata(self):
         import json
         from .media import probe_video

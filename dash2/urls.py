@@ -19,6 +19,7 @@ urlpatterns = [
     path("t/<slug:tenant>/videos/<uuid:video_id>/", views.video_detail, name="video"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/analyse/", views.start_analysis, name="analyze"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/bewertung/", views.rate, name="rate"),
+    path("t/<slug:tenant>/videos/<uuid:video_id>/sdr/", views.start_sdr, name="start-sdr"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/datei/", views.stream, name="stream"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/poster/<slug:version>/", views.poster, name="poster"),
     path("t/<slug:tenant>/szenen/<int:chapter_id>/vorschau/", views.scene_preview, name="scene-preview"),

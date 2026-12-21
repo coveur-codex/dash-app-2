@@ -10,7 +10,7 @@
     {% if transcript.speaker_error %}<p>Sprecherzuordnung fehlgeschlagen.</p>{% endif %}
     <div class="transcript panel">
       {% for line in transcript.segments %}
-        <a href="{{ file_url }}#t={{ line.start_ms|seconds }}" data-seek="{{ line.start_ms|unlocalize }}">
+        <a href="{{ file_url }}{% if play_sdr %}?farbe=sdr{% endif %}#t={{ line.start_ms|seconds }}" data-seek="{{ line.start_ms|unlocalize }}">
           <span><time>{{ line.start_ms|timecode }}</time> – {{ line.end_ms|timecode }} · {{ line.language|upper }}{% if line.speaker %} · {{ line.speaker }}{% endif %}</span>
           {{ line.text }}
         </a>

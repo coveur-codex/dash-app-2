@@ -2,7 +2,7 @@ import logging
 import subprocess
 
 from django.db import connection
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 from procrastinate import RetryStrategy
 from procrastinate.contrib.django import app
@@ -90,7 +90,7 @@ def index_video(tenant_id, collection, relative):
     try:
         duration, info = media.probe_video(path)
         position = min(1500, duration // 3) if duration else 0
-        media.create_preview(path, media.preview_path(tenant_id, video.pk, version, position), position)
+        media.create_preview(path, media.preview_path(tenant_id, video.pk, version, position), position, info)
         if media.fingerprint(path)[0] == version:
             poster = position
         else:
@@ -249,7 +249,7 @@ def ensure_previews(tenant_id, run_id):
                     source = media.source_path(run.video)
                 if media.fingerprint(source)[0] != run.version:
                     raise ValueError("Dateiversion stimmt nicht mehr überein.")
-                media.create_preview(source, destination, position)
+                media.create_preview(source, destination, position, run.video.video_info)
                 if media.fingerprint(source)[0] != run.version:
                     raise ValueError("Datei während der Extraktion geändert.")
                 created += 1
@@ -305,12 +305,39 @@ def index_upload(tenant_id, collection_id, relative, options=None):
     queue_imported_video(tenant_id, video, options)
 
 
+# Previous releases stored the HDR label but no transfer characteristic.
+NEEDS_PROBE = Q(video_info={}) | (
+    Q(video_info__range__in=["HDR · PQ", "HDR · HLG", "HDR · DV"]) & ~Q(video_info__has_key="transfer")
+)
+
+
+def refresh_hdr_images(tenant_id, video, source, info):
+    with tenant_scope(tenant_id):
+        positions = set(Chapter.objects.filter(
+            analysis__video=video, analysis__version=video.version,
+            analysis__published=True, preview_ms__isnull=False,
+        ).values_list("preview_ms", flat=True))
+    if video.poster_ms is not None:
+        positions.add(video.poster_ms)
+    failures = 0
+    for position in sorted(positions):
+        try:
+            destination = media.preview_path(tenant_id, video.pk, video.version, position)
+            media.create_preview(source, destination, position, info, refresh=True)
+        except FILE_ERRORS as exc:
+            logger.warning("HDR-Vorschau für Video %s bei %s ms fehlgeschlagen: %s", video.pk, position, exc)
+            failures += 1
+    if failures:
+        # Keep the old metadata so the next update retries incomplete conversions.
+        raise ValueError(f"{failures} HDR-Vorschauen fehlen.")
+
+
 @app.task(name="library.fill_video_info", queue="media")
 def fill_video_info(tenant_id, ids):
-    """Update old imports without touching posters, ratings or analysis jobs."""
+    """Upgrade old HDR previews in place without re-running analysis."""
     with tenant_scope(tenant_id):
         videos = list(Video.objects.select_related("collection").filter(
-            pk__in=ids, collection__tenant_id=tenant_id, available=True, video_info={},
+            NEEDS_PROBE, pk__in=ids, collection__tenant_id=tenant_id, available=True,
         ))
     for video in videos:
         try:
@@ -318,12 +345,30 @@ def fill_video_info(tenant_id, ids):
             if media.fingerprint(source)[0] != video.version:
                 continue
             duration, info = media.probe_video(source)
+            if media.supports_tonemap(info):
+                refresh_hdr_images(tenant_id, video, source, info)
             if media.fingerprint(source)[0] != video.version:
                 continue
         except FILE_ERRORS as exc:
             logger.warning("Metadaten für Video %s nicht verfügbar: %s", video.pk, exc)
             continue
         with tenant_scope(tenant_id):
-            Video.objects.filter(pk=video.pk, version=video.version, video_info={}).update(
+            Video.objects.filter(NEEDS_PROBE, pk=video.pk, version=video.version).update(
                 video_info=info, duration_ms=duration or video.duration_ms,
             )
+
+
+@app.task(name="library.sdr_copy", queue="media")
+def sdr_copy(tenant_id, video_id, version):
+    with tenant_scope(tenant_id):
+        video = Video.objects.select_related("collection").filter(
+            pk=video_id, collection__tenant_id=tenant_id, available=True, version=version,
+        ).first()
+    if not video or not media.supports_tonemap(video.video_info):
+        return
+    source = media.source_path(video)
+    if media.fingerprint(source)[0] != version:
+        raise ValueError("Die Quelldatei wurde geändert.")
+    destination = media.sdr_path(tenant_id, video)
+    if not destination.is_file():
+        media.create_sdr_copy(source, destination, video)

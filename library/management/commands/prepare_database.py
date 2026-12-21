@@ -44,9 +44,9 @@ class Command(BaseCommand):
         # The owner sees all tenants. Send only IDs to the scoped media worker.
         from itertools import batched
         from library.models import Video
-        from library.tasks import fill_video_info
+        from library.tasks import NEEDS_PROBE, fill_video_info
 
-        missing = Video.objects.filter(available=True, video_info={})
+        missing = Video.objects.filter(NEEDS_PROBE, available=True)
         for tenant_id in missing.values_list("collection__tenant_id", flat=True).distinct():
             ids = missing.filter(collection__tenant_id=tenant_id).values_list("pk", flat=True)
             for batch in batched(ids.iterator(), 100):

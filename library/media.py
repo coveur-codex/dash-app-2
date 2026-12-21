@@ -73,7 +73,8 @@ def video_paths(root):
 def probe_video(path):
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-         "stream=duration,width,height,color_transfer:stream_side_data=side_data_type:format=duration", "-of", "json", *input_options(path), str(path)],
+         "stream=duration,width,height,color_transfer,color_primaries,color_space:"
+         "stream_side_data=side_data_type,dv_bl_signal_compatibility_id:format=duration", "-of", "json", *input_options(path), str(path)],
         capture_output=True, check=True, timeout=30,
     )
     probe = json.loads(result.stdout)
@@ -86,7 +87,13 @@ def probe_video(path):
     seconds = float(raw) if raw not in (None, "N/A") else 0
     duration = round(seconds * 1000) if math.isfinite(seconds) and seconds > 0 else None
     transfer = stream.get("color_transfer")
-    if any("DOVI" in item.get("side_data_type", "") for item in stream.get("side_data_list", [])):
+    dovi = next((item for item in stream.get("side_data_list", [])
+                 if "DOVI" in item.get("side_data_type", "")), None)
+    if dovi:
+        # Only use a compatible base layer. Profile 5 is not standard YCbCr.
+        compatibility = dovi.get("dv_bl_signal_compatibility_id")
+        if compatibility is not None:
+            transfer = {1: "smpte2084", 4: "arib-std-b67"}.get(compatibility)
         dynamic_range = "HDR · DV"
     elif transfer in ("smpte2084", "arib-std-b67"):
         dynamic_range = "HDR · PQ" if transfer == "smpte2084" else "HDR · HLG"
@@ -94,7 +101,36 @@ def probe_video(path):
         dynamic_range = "SDR"
     else:
         dynamic_range = "HDR ?"
-    return duration, {"width": stream.get("width"), "height": stream.get("height"), "range": dynamic_range}
+    info = {"width": stream.get("width"), "height": stream.get("height"), "range": dynamic_range}
+    if dynamic_range.startswith("HDR ·"):
+        info.update(transfer=transfer, primaries=stream.get("color_primaries"), matrix=stream.get("color_space"))
+    return duration, info
+
+
+def supports_tonemap(info):
+    return info.get("transfer") in ("smpte2084", "arib-std-b67")
+
+
+def display_filter(info, *, playback=False):
+    if not supports_tonemap(info):
+        if playback:
+            raise ValueError("Keine unterstützte HDR-Basisspur.")
+        return "scale=640:360:force_original_aspect_ratio=decrease"
+
+    # Downscale at source precision before the expensive floating point conversion.
+    # Convert to linear light, map a 1000 nit reference to SDR, then encode for
+    # either sRGB JPEG viewers (full-range JPEG matrix) or BT.709 video.
+    size = "min(1280\\,iw):min(720\\,ih)" if playback else "640:360"
+    matrix = "709" if info.get("matrix") == "bt709" else "2020_ncl"
+    primaries = "709" if info.get("primaries") == "bt709" else "2020"
+    output = ("zscale=t=709:m=709:r=limited,format=yuv420p" if playback else
+              "zscale=t=iec61966-2-1:m=470bg:r=full,format=yuvj420p")
+    return (
+        f"scale={size}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        f"zscale=min={matrix}:pin={primaries}:tin={info['transfer']}:t=linear:npl=100,"
+        "format=gbrpf32le,zscale=p=709,tonemap=mobius:param=0.3:desat=2:peak=10,"
+        + output
+    )
 
 
 def preview_path(tenant_id, video_id, version, position_ms):
@@ -116,8 +152,8 @@ def reuse_preview(destination):
     return True
 
 
-def create_preview(source, destination, position_ms):
-    if reuse_preview(destination):
+def create_preview(source, destination, position_ms, info=None, *, refresh=False):
+    if not refresh and reuse_preview(destination):
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, filename = tempfile.mkstemp(suffix=".jpg", dir=destination.parent)
@@ -127,7 +163,7 @@ def create_preview(source, destination, position_ms):
         subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2",
              "-ss", f"{position_ms / 1000:.3f}", *input_options(source), "-i", str(source), "-map", "0:V:0",
-             "-an", "-frames:v", "1", "-vf", "scale=640:360:force_original_aspect_ratio=decrease",
+             "-an", "-frames:v", "1", "-vf", display_filter(info or {}),
              "-threads", "1", "-q:v", "4", str(partial)],
             capture_output=True, check=True, timeout=45,
         )
@@ -136,6 +172,32 @@ def create_preview(source, destination, position_ms):
         # mkstemp uses 0600. The web service may share only our group.
         if os.name == "posix":
             partial.chmod(0o640)
+        partial.replace(destination)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def sdr_path(tenant_id, video):
+    return safe_path(settings.PREVIEWS_ROOT, str(tenant_id), str(video.pk), video.version, "sdr-v1.mp4")
+
+
+def create_sdr_copy(source, destination, video):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(suffix=".mp4", dir=destination.parent)
+    os.close(fd)
+    partial = Path(filename)
+    try:
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2", "-filter_threads", "2",
+            *input_options(source), "-i", str(source), "-map", "0:V:0", "-map", "0:a:0?",
+            "-map_metadata", "-1", "-map_chapters", "-1", "-vf", display_filter(video.video_info, playback=True),
+            "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "21",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
+            "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-movflags", "+faststart", str(partial),
+        ], check=True, capture_output=True, timeout=7200)
+        if not partial.stat().st_size or fingerprint(source)[0] != video.version:
+            raise ValueError("Leere Kopie oder geänderte Quelldatei.")
+        partial.chmod(0o640)
         partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)

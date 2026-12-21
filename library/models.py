@@ -41,6 +41,7 @@ class Video(models.Model):
     size_bytes = models.PositiveBigIntegerField()
     duration_ms = models.PositiveBigIntegerField(null=True)
     video_info = models.JSONField(default=dict)
+    sdr_job_id = models.PositiveBigIntegerField(null=True)
     poster_ms = models.PositiveBigIntegerField(null=True)
     stars = models.PositiveSmallIntegerField(null=True)
     available = models.BooleanField(default=True)

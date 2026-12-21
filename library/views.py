@@ -148,7 +148,12 @@ def video_detail(request, membership, video_id):
     status = None
     if latest and latest.job_id:
         status = ProcrastinateJob.objects.filter(pk=latest.job_id).values_list("status", flat=True).first()
+    can_map = media.supports_tonemap(video.video_info)
+    ready = can_map and media.sdr_path(membership.tenant_id, video).is_file()
     return render(request, "library/video.html", {
+        "can_map": can_map, "sdr_ready": ready,
+        "sdr_pending": can_map and not ready and tasks.is_active(video.sdr_job_id),
+        "play_sdr": ready and request.GET.get("farbe") == "sdr",
         "transcript": video.analyses.filter(published=True, version=video.version).values_list("payload__transcript", flat=True).first(),
         "member": membership, "video": video, "scenes": scenes, "selected": selected,
         "start": f"{selected.start_ms / 1000:.3f}" if selected else "",
@@ -182,6 +187,23 @@ def start_scan(request, membership, collection_id):
         auto_analyze="skip_analysis" not in request.POST, options=omni.options(request.POST),
     )
     return redirect("jobs", tenant=membership.tenant.slug)
+
+
+@member_view
+@require_POST
+def start_sdr(request, membership, video_id):
+    editor(membership)
+    video = get_object_or_404(
+        Video.objects.select_for_update(), pk=video_id, collection__tenant_id=membership.tenant_id, available=True
+    )
+    if not media.supports_tonemap(video.video_info):
+        return HttpResponseBadRequest("Keine unterstützte HDR-Basisspur.")
+    if not media.sdr_path(membership.tenant_id, video).is_file() and not tasks.is_active(video.sdr_job_id):
+        video.sdr_job_id = tasks.sdr_copy.defer(
+            tenant_id=str(membership.tenant_id), video_id=str(video.pk), version=video.version,
+        )
+        video.save(update_fields=["sdr_job_id"])
+    return redirect("video", tenant=membership.tenant.slug, video_id=video.pk)
 
 
 @member_view
@@ -307,6 +329,14 @@ def stream(request, membership, video_id):
         raise Http404 from None
     if version != video.version or not source.is_file():
         raise Http404
+    if request.GET.get("farbe") == "sdr":
+        if not media.supports_tonemap(video.video_info):
+            raise Http404
+        source = media.sdr_path(membership.tenant_id, video)
+        try:
+            size = source.stat().st_size
+        except OSError:
+            raise Http404 from None
     content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
     requested = request.headers.get("Range")
     if requested:

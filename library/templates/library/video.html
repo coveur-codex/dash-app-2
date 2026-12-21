@@ -14,7 +14,26 @@
 <div class="detail-grid">
   <div>
     {% url 'stream' member.tenant.slug video.pk as file_url %}
-    <video id="player" controls playsinline preload="none" src="{{ file_url }}{% if start %}#t={{ start }}{% endif %}" {% if video.poster_ms != None %}poster="{% url 'poster' member.tenant.slug video.pk video.version %}"{% endif %}></video>
+    <video id="player" controls playsinline preload="none" src="{{ file_url }}{% if play_sdr %}?farbe=sdr{% endif %}{% if start %}#t={{ start }}{% endif %}" {% if video.poster_ms != None %}poster="{% url 'poster' member.tenant.slug video.pk video.version %}"{% endif %}></video>
+    {% if can_map and member.editor or sdr_ready or sdr_pending %}
+      <div class="panel video-meta">
+        {% if sdr_ready %}
+          <div class="actions">
+            <a class="button {% if not play_sdr %}primary{% endif %}" href="?farbe=original{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}" data-color>Original</a>
+            <a class="button {% if play_sdr %}primary{% endif %}" href="?farbe=sdr{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}" data-color>SDR-Vorschau</a>
+          </div>
+        {% elif sdr_pending %}
+          <p>SDR-Vorschau in Auftrag gegeben. <a class="button" href="?farbe=sdr{% if selected %}&amp;kapitel={{ selected.pk }}{% endif %}">Status prüfen</a></p>
+        {% elif member.editor %}
+          <form method="post" action="{% url 'start-sdr' member.tenant.slug video.pk %}">
+            {% csrf_token %}
+            {% if video.sdr_job_id %}<p>SDR-Vorschau nicht verfügbar. Bitte den Medien-Worker prüfen.</p>{% endif %}
+            <button type="submit">SDR-Vorschau erstellen</button>
+            <small class="subtle">Speichert eine farbangepasste MP4-Kopie bis 720p im Vorschau-Volume.</small>
+          </form>
+        {% endif %}
+      </div>
+    {% endif %}
     <div class="panel video-meta">
       {% if member.editor %}
       <form method="post" action="{% url 'rate' member.tenant.slug video.pk %}" class="rating">
@@ -33,7 +52,7 @@
     <h2>Kapitel</h2>
     {% for chapter in scenes %}
       <article class="panel chapter" {% if chapter == selected %}aria-current="true"{% endif %}>
-        <a class="chapter-select" href="?kapitel={{ chapter.pk }}" data-seek="{{ chapter.start_ms }}">
+        <a class="chapter-select" href="?{% if play_sdr %}farbe=sdr&amp;{% endif %}kapitel={{ chapter.pk }}" data-seek="{{ chapter.start_ms }}">
           {% if chapter.preview_ms != None %}<img src="{% url 'scene-preview' member.tenant.slug chapter.pk %}" alt="" loading="lazy">{% endif %}
           <span><span class="chapter-time">{{ chapter.start_time }}</span> {{ chapter.title }}</span>
         </a>

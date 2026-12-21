@@ -30,6 +30,14 @@ Bei Einzelvideos, in der Übersicht, beim Upload und beim Ordnerimport stehen da
 
 Für deutsche Kapitel und ein Transkript bei älteren Videos nach dem Update den deutschen Prompt wählen und die Analyse erneut starten. Die Szenengrenzen sind bei 2 Bildern pro Sekunde Anhaltspunkte für den Schnitt und können von Bildwechseln abweichen.
 
+## HDR-Farben für Vorschaubilder und Wiedergabe
+
+Der Docker-Dienst `media` wandelt PQ und HLG mit FFmpeg in einen für SDR-Bildschirme geeigneten Helligkeits- und Farbbereich um. Das Möbius-Tone-Mapping verwendet 1.000 Nits als Referenz für die Spitzlichter. Titelbilder und Szenenbilder werden als sRGB-JPEG gespeichert. Bei Dolby Vision wird nur eine kompatible PQ- oder HLG-Basisspur verarbeitet. Dynamische Dolby-Vision-Metadaten werden nicht ausgewertet. Für SDR und unbekannte Kennzeichnungen bleibt die bisherige Darstellung erhalten.
+
+Nach dem Docker-Update erneuert der Medien-Worker bestehende HDR-Titelbilder und veröffentlichte Kapitelbilder im Hintergrund. Bei großen Beständen kann das einige Zeit dauern. Das NAS muss lesbar sein. Eine neue Szenenanalyse ist dafür nicht erforderlich.
+
+Im Videoplayer bleibt das Original voreingestellt. Mitglieder mit Bearbeitungsrechten können bei unterstützten HDR-Videos **SDR-Vorschau erstellen** wählen. Über **Status prüfen** lässt sich nach Abschluss die Kopie öffnen. **Original** und **SDR-Vorschau** wechseln die Quelle an der aktuellen Abspielposition. Die Konvertierung läuft im Medien-Worker und kann andere Medienaufträge verzögern. Pro gewählter Dateiversion bleibt eine zusätzliche MP4-Datei im Volume `vorschauen` gespeichert (maximal 1280 × 720, H.264, BT.709, erste Tonspur als AAC). Die Quelldatei bleibt unverändert.
+
 ## Szenenbilder
 
 Bei unterschiedlichen Benutzer-IDs für `web` und `media` müssen beide Dienste dieselbe Gruppe für das Volume `vorschauen` verwenden. Der Medien-Worker speichert JPEGs mit Modus `0640`. Bei älteren Bildern mit Modus `0600` stellt **Fehlende Szenenbilder erstellen** das Gruppenleserecht wieder her. Für Titelbilder den Bestand erneut einlesen.
