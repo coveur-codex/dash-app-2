@@ -3,13 +3,16 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.messages.storage.cookie import CookieStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
+from procrastinate.exceptions import ConnectorException
 
 from .management.commands.import_legacy import legacy_path
 from .media import file_version
 from .models import Collection, Membership, Tenant, Video
 from .omni import chapters
+from .uploads import upload
 from .views import byte_range
 
 
@@ -117,15 +120,15 @@ class SetupUploadTests(TestCase):
                 self.assertEqual(self.client.get(upload_url).status_code, 404)
                 self.client.force_login(self.editor)
 
-                def send(collection, contents):
+                def send(collection, *contents):
                     return self.client.post(upload_url, {
-                        "collection": collection.pk, "video": SimpleUploadedFile("clip.mp4", contents),
+                        "collection": collection.pk,
+                        "video": [SimpleUploadedFile("clip.mp4", value) for value in contents],
                     })
 
                 with patch("library.uploads.index_upload.defer") as defer:
                     self.assertEqual(send(self.other, b"wrong tenant").status_code, 404)
-                    self.assertEqual(send(self.collection, b"first").status_code, 302)
-                    self.assertEqual(send(self.collection, b"second").status_code, 302)
+                    self.assertEqual(send(self.collection, b"first", b"second").status_code, 302)
                     self.assertEqual(
                         [call.kwargs["relative"] for call in defer.call_args_list],
                         ["clip (2).mp4", "clip (3).mp4"],
@@ -152,3 +155,42 @@ class SetupUploadTests(TestCase):
                             "collection": target.pk, "video": SimpleUploadedFile("urlaub.mp4", b"clip"),
                         }).status_code, status)
                 self.assertEqual((collection / "urlaub.mp4").read_bytes(), b"clip")
+
+    def test_batch_keeps_successes_and_reports_each_failure(self):
+        self.client.force_login(self.editor)
+        url = "/t/urlaub/videos/upload/"
+        files = [
+            SimpleUploadedFile("not-a-video.txt", b"text"),
+            SimpleUploadedFile("stored.mp4", b"first"),
+            SimpleUploadedFile("queued.mp4", b"second"),
+        ]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=root, UPLOAD_SUBDIR="."):
+                with patch("library.uploads.index_upload.defer", side_effect=[ConnectorException(), 123]) as defer:
+                    response = self.client.post(url, {"collection": self.collection.pk, "video": files}, follow=True)
+                self.assertContains(response, "2 Videos gespeichert.")
+                self.assertContains(response, "not-a-video.txt")
+                self.assertContains(response, "Importauftrag fehlt für stored.mp4")
+                self.assertContains(response, "multiple")
+                self.assertEqual([call.kwargs["relative"] for call in defer.call_args_list], ["stored.mp4", "queued.mp4"])
+                self.assertEqual({file.name for file in (root / self.collection.folder).iterdir()}, {"stored.mp4", "queued.mp4"})
+
+    def test_upload_has_no_request_or_file_size_limit(self):
+        request = RequestFactory().post("/t/urlaub/videos/upload/", {
+            "collection": self.collection.pk, "video": SimpleUploadedFile("large.mp4", b"clip"),
+        })
+        # Simulate the size reported by the HTTP and multipart layers without allocating gigabytes.
+        size = 9 * 1024**3
+        request.FILES["video"].size = size
+        request.META["CONTENT_LENGTH"] = str(size + 1024)
+        request.user = self.editor
+        request._dont_enforce_csrf_checks = True
+        request._messages = CookieStorage(request)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=root, UPLOAD_SUBDIR="."):
+                with patch("library.uploads.index_upload.defer") as defer:
+                    self.assertEqual(upload(request, self.tenant.slug).status_code, 302)
+                defer.assert_called_once()
+                self.assertEqual((root / self.collection.folder / "large.mp4").read_bytes(), b"clip")

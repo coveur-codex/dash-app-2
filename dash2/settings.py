@@ -14,6 +14,7 @@ INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
+    "django.contrib.messages",
     "django.contrib.staticfiles",
     "procrastinate.contrib.django",
     "library",
@@ -25,6 +26,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 ROOT_URLCONF = "dash2.urls"
@@ -35,6 +37,7 @@ TEMPLATES = [{
     "OPTIONS": {"context_processors": [
         "django.template.context_processors.request",
         "django.contrib.auth.context_processors.auth",
+        "django.contrib.messages.context_processors.messages",
     ]},
 }]
 DATABASES = {"default": {
@@ -72,4 +75,3 @@ AUTH_PASSWORD_VALIDATORS = [
 
 UPLOADS_ROOT = Path(os.environ["UPLOADS_ROOT"]) if os.environ.get("UPLOADS_ROOT") else None
 UPLOAD_SUBDIR = os.environ.get("UPLOAD_SUBDIR", "_uploads")
-MAX_UPLOAD_BYTES = 8 * 1024**3
