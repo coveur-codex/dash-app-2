@@ -1,4 +1,5 @@
-from pathlib import Path
+import errno
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -12,11 +13,23 @@ from .management.commands.import_legacy import legacy_path
 from .media import file_version
 from .models import Collection, Membership, Tenant, Video
 from .omni import chapters
-from .uploads import upload
+from .uploads import publish_file, upload
 from .views import byte_range
 
 
 class MediaContractTests(SimpleTestCase):
+    def test_publish_without_rename_support_keeps_the_existing_file(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "clip.mp4"
+            staged = root / ".dash2-upload"
+            original.write_bytes(b"old")
+            staged.write_bytes(b"new")
+            with patch("library.uploads.renameat2", None):
+                self.assertEqual(publish_file(staged, root, PurePosixPath("clip.mp4")), "clip (2).mp4")
+            self.assertEqual(original.read_bytes(), b"old")
+            self.assertEqual((root / "clip (2).mp4").read_bytes(), b"new")
+
     def test_video_ranges(self):
         self.assertEqual(byte_range("bytes=2-5", 8), (2, 5))
         self.assertEqual(byte_range("bytes=3-", 8), (3, 7))
@@ -194,3 +207,33 @@ class SetupUploadTests(TestCase):
                     self.assertEqual(upload(request, self.tenant.slug).status_code, 302)
                 defer.assert_called_once()
                 self.assertEqual((root / self.collection.folder / "large.mp4").read_bytes(), b"clip")
+
+    def test_browser_windows_path_reaches_nas_with_only_the_filename(self):
+        self.client.force_login(self.editor)
+        name = r"Z:\Bilder Eigene\2026-08-00 Schweden Dänemark\S25\08\20260812_085248.mp4"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=root, UPLOAD_SUBDIR="."):
+                with patch("library.uploads.index_upload.defer") as defer:
+                    result = self.client.post("/t/urlaub/videos/upload/", {
+                        "collection": self.collection.pk, "video": SimpleUploadedFile(name, b"clip"),
+                    })
+                self.assertEqual(result.status_code, 302)
+                self.assertEqual(defer.call_args.kwargs["relative"], "20260812_085248.mp4")
+                self.assertEqual(list((root / self.collection.folder).iterdir()), [
+                    root / self.collection.folder / "20260812_085248.mp4"
+                ])
+
+    def test_upload_reports_nas_permissions_and_logs_the_underlying_error(self):
+        self.client.force_login(self.editor)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.settings(VIDEOS_ROOT=root, UPLOADS_ROOT=root, UPLOAD_SUBDIR="."):
+                with patch("library.uploads.move_without_overwrite", side_effect=PermissionError(errno.EACCES, "NAS denied write")):
+                    with self.assertLogs("library.uploads", level="WARNING") as logs:
+                        result = self.client.post("/t/urlaub/videos/upload/", {
+                            "collection": self.collection.pk, "video": SimpleUploadedFile("clip.mp4", b"clip"),
+                        })
+                self.assertContains(result, "keine Schreibrechte im NAS-Zielordner", status_code=503)
+                self.assertIn("NAS denied write", " ".join(logs.output))
+                self.assertEqual(list((root / self.collection.folder).iterdir()), [])
