@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 RUN --mount=type=bind,target=/src \
     useradd --system --uid 10001 --create-home dash2 \
+    && install -d -o dash2 -g dash2 -m 0750 /previews \
     && pip install --no-cache-dir -r /src/requirements.txt \
     && cp -R /src/manage.py /src/dash2 /src/library /app/ \
     && DASH_SECRET_KEY=collectstatic python manage.py collectstatic --noinput \

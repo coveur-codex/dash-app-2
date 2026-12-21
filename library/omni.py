@@ -1,7 +1,6 @@
 import math
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from django.conf import settings
 
-from . import media, wemm
+from . import wemm
 
 MODEL = "WeMM-Video-35B-A3B Q4_K_M"
 PROMPT_VERSION = "chapter-index-v1"
@@ -80,12 +79,3 @@ def chapters(result):
         })
         previous_end = end
     return normalized
-
-
-def chapter_preview(source, tenant_id, video_id, version, chapter):
-    middle = (chapter["start_ms"] + chapter["end_ms"]) // 2
-    try:
-        media.create_preview(source, media.preview_path(tenant_id, video_id, version, middle), middle)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    return middle

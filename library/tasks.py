@@ -1,6 +1,5 @@
 import subprocess
 
-from django.conf import settings
 from django.db import connection
 from django.db.models import F
 from django.utils import timezone
@@ -143,13 +142,12 @@ def publish(tenant_id, run_id, result, rows):
         Video.objects.filter(pk=video.pk, duration_ms__isnull=True).update(
             duration_ms=omni.milliseconds(result["duration"])
         )
-        if any(row.get("preview_ms") is None for row in rows):
-            # The worker replaces the Django connector with a pool. Use the
-            # publishing transaction so the media queue only sees committed chapters.
-            database_connection = None if isinstance(app.connector, DjangoConnector) else connection.connection
-            chapter_previews.configure(connection=database_connection).defer(
-                tenant_id=str(tenant_id), run_id=str(run_id)
-            )
+        # The worker replaces the Django connector with a pool. Use the
+        # publishing transaction so the media queue only sees committed chapters.
+        database_connection = None if isinstance(app.connector, DjangoConnector) else connection.connection
+        chapter_previews.configure(connection=database_connection).defer(
+            tenant_id=str(tenant_id), run_id=str(run_id)
+        )
 
 
 @app.task(name="library.omni", queue="omni", retry=IO_RETRY)
@@ -169,12 +167,7 @@ def analyze(tenant_id, run_id):
             raise ValueError("Quelldatei wurde geändert. Bestand erneut einlesen.")
         with omni.local_source(source) as local:
             result = omni.analyze(local, progress)
-            rows = omni.chapters(result)
-            if settings.OMNI_STAGE_ROOT and settings.PREVIEWS_ROOT.is_dir():
-                for row in rows:
-                    row["preview_ms"] = omni.chapter_preview(
-                        local, tenant_id, run.video_id, run.version, row
-                    )
+        rows = omni.chapters(result)
         if media.fingerprint(source)[0] != run.version:
             raise ValueError("Datei wurde während der Analyse verändert.")
         publish(tenant_id, run_id, result, rows)
@@ -205,8 +198,13 @@ def chapter_previews(tenant_id, run_id):
     if media.fingerprint(source)[0] != run.version:
         return
     for chapter in rows:
-        position = omni.chapter_preview(source, tenant_id, run.video_id, run.version, chapter)
-        if position is not None and media.fingerprint(source)[0] == run.version:
+        position = (chapter["start_ms"] + chapter["end_ms"]) // 2
+        try:
+            destination = media.preview_path(tenant_id, run.video_id, run.version, position)
+            media.create_preview(source, destination, position)
+        except FILE_ERRORS:
+            continue
+        if media.fingerprint(source)[0] == run.version:
             with tenant_scope(tenant_id):
                 Chapter.objects.filter(pk=chapter["id"]).update(preview_ms=position)
 

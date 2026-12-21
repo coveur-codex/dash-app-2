@@ -56,7 +56,7 @@ services:
       - "${WEB_BIND:-127.0.0.1}:${PORT:-8182}:8080"
     volumes:
       - "${VIDEO_DIR:?VIDEO_DIR fehlt}:/videos:ro"
-      - "${PREVIEW_DIR:?PREVIEW_DIR fehlt}:/previews:ro"
+      - vorschauen:/previews:ro
 
   media:
     build:
@@ -70,8 +70,9 @@ services:
     environment: *runtime
     volumes:
       - "${VIDEO_DIR:?VIDEO_DIR fehlt}:/videos:ro"
-      - "${PREVIEW_DIR:?PREVIEW_DIR fehlt}:/previews"
+      - vorschauen:/previews
     command: ["python", "manage.py", "procrastinate", "worker", "--queues", "media", "--concurrency", "1"]
 
 volumes:
   daten:
+  vorschauen:

@@ -1,12 +1,12 @@
 # Dash App 2
 
-Mandantenfähige Videothek mit lokalem WeMM. Der Home-Server betreibt Web-App, Medien-Worker und PostgreSQL mit Docker Compose. Bellatrix führt die Modellanalyse nativ unter Windows/WSL aus. Der Medien-Worker speichert Titelbilder und Kapitelvorschauen dauerhaft auf der SSD. Die NAS-Videos sind im Container schreibgeschützt.
+Mandantenfähige Videothek mit lokalem WeMM. Der Home-Server betreibt Web-App, Medien-Worker und PostgreSQL mit Docker Compose. Bellatrix führt die Modellanalyse nativ unter Windows/WSL aus. Die NAS-Videos sind im Container schreibgeschützt.
 
 ## Home-Server
 
-1. NAS und SSD auf dem Home-Server einhängen. `VIDEO_DIR` zeigt auf das gemeinsame Elternverzeichnis der Bestände. `PREVIEW_DIR` ist ein eigenes SSD-Verzeichnis. Die Container-UID `10001` braucht Lesezugriff auf das NAS und Schreibzugriff auf dieses SSD-Verzeichnis.
-2. `cp .env.example .env` und in `.env` beide Pfade sowie drei unterschiedliche Zufallswerte für `DASH_SECRET_KEY`, `POSTGRES_PASSWORD` und `APP_DB_PASSWORD` eintragen. Mit `openssl rand -hex 32` lässt sich jeweils ein Wert erzeugen.
-3. `docker compose up -d --build` startet die Dienste. PostgreSQL-Daten liegen im benannten Volume `daten`. Die App ist standardmäßig unter `http://127.0.0.1:8182` erreichbar.
+1. Das NAS auf dem Home-Server einhängen. `VIDEO_DIR` zeigt auf das gemeinsame Elternverzeichnis der Bestände. Die Container-UID `10001` braucht Lesezugriff darauf.
+2. `cp .env.example .env` und in `.env` den NAS-Pfad sowie drei unterschiedliche Zufallswerte für `DASH_SECRET_KEY`, `POSTGRES_PASSWORD` und `APP_DB_PASSWORD` eintragen. Mit `openssl rand -hex 32` lässt sich jeweils ein Wert erzeugen.
+3. `docker compose up -d --build` startet die Dienste. PostgreSQL nutzt das Volume `daten`. Der Medien-Worker schreibt Titelbilder und Kapitelvorschauen ins Volume `vorschauen`. Die Web-App liest dieses Volume. Es liegt auf derselben SSD, sofern dort Dockers Datenverzeichnis liegt. Die App ist standardmäßig unter `http://127.0.0.1:8182` erreichbar.
 4. Ein Konto und einen Bestand anlegen:
 
    ```sh
@@ -42,7 +42,7 @@ $env:OMNI_STAGE_ROOT = "D:\Dash2\Arbeitskopien"
 .\BELLATRIX-szenen.bat
 ```
 
-`VIDEOS_ROOT` muss dieselben Unterordner wie `VIDEO_DIR` auf dem Home-Server enthalten. `OMNI_STAGE_ROOT` ist optional und hält pro Auftrag eine temporäre lokale Kopie. Ist derselbe SSD-Vorschauordner auf Bellatrix beschreibbar eingebunden, kann `PREVIEWS_ROOT` auf diesen Mount zeigen. Dann nutzt der Worker seine Arbeitskopie auch für Kapitelbilder. Sonst übernimmt der Medien-Worker auf dem Home-Server die Kapitelbilder.
+`VIDEOS_ROOT` muss dieselben Unterordner wie `VIDEO_DIR` auf dem Home-Server enthalten. `OMNI_STAGE_ROOT` ist optional und hält pro Auftrag eine temporäre lokale Kopie. Der Medien-Worker auf dem Home-Server erzeugt die Kapitelbilder anhand der von Bellatrix ermittelten Zeitmarken.
 
 Für die erste Version gelten die Kontextgrenzen des vorhandenen WeMM-Adapters. Bei 320 px und 2 FPS liegt die Grenze je nach Clip ungefähr bei 34 Minuten. Die Kapitel können später über die gespeicherte Originaldateiversion und Zeitmarken als Grundlage für eine Schnittliste dienen.
 
@@ -55,7 +55,22 @@ docker compose run --rm -e LEGACY_DB_URL migrate python manage.py import_legacy 
   --collection <bestands-id> --legacy-prefix 'F:/Videos/Urlaub' --dry-run
 ```
 
-Bei alten relativen Pfaden den damaligen Bestandspfad oder ein leeres Präfix angeben. Ohne `--dry-run` übernimmt der Befehl passende Bewertungen und Omni-Kapitel mit übereinstimmender Dateiversion. Die SSD-Vorschauen werden für die neue Bibliothek erzeugt.
+Bei alten relativen Pfaden den damaligen Bestandspfad oder ein leeres Präfix angeben. Ohne `--dry-run` übernimmt der Befehl passende Bewertungen und Omni-Kapitel mit übereinstimmender Dateiversion. Die Vorschauen werden im Docker-Volume erzeugt.
+
+## Bestehenden Vorschauordner übernehmen
+
+Wenn eine frühere Dash-App-2-Installation bereits Vorschauen erzeugt hat, den bisherigen Wert von `PREVIEW_DIR` einmal als `alter_vorschauordner` einsetzen. Der folgende Aufruf kopiert vorhandene Dateien ins Volume und behält dort eventuell bereits vorhandene Vorschauen bei.
+
+```sh
+alter_vorschauordner=/pfad/zum/bisherigen/vorschauordner
+docker compose stop web media
+docker compose run --build --rm --no-deps --user 0:0 \
+  --volume "$alter_vorschauordner:/alt:ro" media \
+  sh -c 'cp -an /alt/. /previews/ && chown -R dash2:dash2 /previews'
+docker compose up -d --build
+```
+
+`PREVIEW_DIR` kann bei diesem Update aus `.env` entfernt werden.
 
 ## Prüfung und Updates
 
@@ -65,4 +80,4 @@ docker compose logs --tail=80 web media
 docker compose up -d --build
 ```
 
-Den PostgreSQL-Bestand regelmäßig per `pg_dump` sichern. Die SSD-Vorschauen lassen sich aus den Originalen und Kapitelzeitmarken wieder erzeugen.
+Den PostgreSQL-Bestand regelmäßig per `pg_dump` sichern. Das Volume `vorschauen` bleibt beim Neuerstellen der Container erhalten.
