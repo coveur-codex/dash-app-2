@@ -10,7 +10,7 @@ from procrastinate.contrib.django.django_connector import DjangoConnector
 from procrastinate.contrib.django.models import ProcrastinateJob
 from procrastinate.jobs import Status
 
-from . import media, omni
+from . import media, omni, speech
 from .models import Analysis, Chapter, Collection, Video
 from .scope import tenant_scope
 
@@ -25,13 +25,13 @@ def is_active(job_id):
     return bool(job_id and ProcrastinateJob.objects.filter(pk=job_id, status__in=ACTIVE).exists())
 
 
-def enqueue_scan(tenant_id, collection, *, previews_only=False, auto_analyze=True):
+def enqueue_scan(tenant_id, collection, *, previews_only=False, auto_analyze=True, options=None):
     collection = Collection.objects.select_for_update().get(pk=collection.pk)
     if is_active(collection.scan_job_id):
         return False
     task = repair_previews if previews_only else scan
-    options = {} if previews_only else {"auto_analyze": auto_analyze}
-    collection.scan_job_id = task.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk), **options)
+    kwargs = {} if previews_only else {"auto_analyze": auto_analyze, "options": options}
+    collection.scan_job_id = task.defer(tenant_id=str(tenant_id), collection_id=str(collection.pk), **kwargs)
     collection.scan_note = "Szenenbilder prüfen" if previews_only else ""
     collection.save(update_fields=["scan_job_id", "scan_note"])
     return True
@@ -43,7 +43,8 @@ def job_connection():
     return None if isinstance(app.connector, DjangoConnector) else connection.connection
 
 
-def enqueue_analysis(tenant_id, video, repeat=False):
+def enqueue_analysis(tenant_id, video, repeat=False, options=None):
+    options = omni.options(options or {})
     video = Video.objects.select_for_update().get(pk=video.pk)
     runs = video.analyses.filter(version=video.version)
     if not video.available or (not repeat and runs.filter(published=True).exists()):
@@ -51,7 +52,7 @@ def enqueue_analysis(tenant_id, video, repeat=False):
     if ProcrastinateJob.objects.filter(pk__in=runs.values("job_id"), status__in=ACTIVE).exists():
         return False
     run = Analysis.objects.create(
-        video=video, version=video.version, model=omni.MODEL, prompt_version=omni.PROMPT_VERSION
+        video=video, version=video.version, model=options["model"], prompt_version=options["prompt"]
     )
     run.job_id = analyze.configure(
         lock="bellatrix-gpu", lock_mode="mutex", connection=job_connection()
@@ -69,7 +70,7 @@ def index_video(tenant_id, collection, relative):
     version, size = media.fingerprint(path)
     with tenant_scope(tenant_id):
         current = Video.objects.filter(collection=collection, relative_path=relative).first()
-        if current and current.version == version and current.poster_ms is not None:
+        if current and current.version == version and current.poster_ms is not None and current.video_info:
             poster_path = media.preview_path(tenant_id, current.pk, version, current.poster_ms)
             if media.reuse_preview(poster_path):
                 if not current.available:
@@ -78,15 +79,16 @@ def index_video(tenant_id, collection, relative):
         video, _ = Video.objects.update_or_create(
             collection=collection, relative_path=relative, defaults={
                 "version": version, "size_bytes": size, "available": True,
-                "duration_ms": None, "poster_ms": None, "note": "",
+                "duration_ms": None, "video_info": {}, "poster_ms": None, "note": "",
             },
         )
 
+    info = {}
     duration = None
     poster = None
     note = ""
     try:
-        duration = media.duration_ms(path)
+        duration, info = media.probe_video(path)
         position = min(1500, duration // 3) if duration else 0
         media.create_preview(path, media.preview_path(tenant_id, video.pk, version, position), position)
         if media.fingerprint(path)[0] == version:
@@ -97,18 +99,28 @@ def index_video(tenant_id, collection, relative):
         note = "Metadaten oder Vorschaubild konnten nicht gelesen werden."
     with tenant_scope(tenant_id):
         updated = Video.objects.filter(pk=video.pk, version=version).update(
-            duration_ms=duration, poster_ms=poster, note=note,
+            duration_ms=duration, video_info=info, poster_ms=poster, note=note,
         )
     return video if updated and poster is not None else None
 
 
-def queue_imported_video(tenant_id, video):
+def queue_imported_video(tenant_id, video, options):
     with tenant_scope(tenant_id):
-        return enqueue_analysis(tenant_id, video)
+        return enqueue_analysis(tenant_id, video, options=options)
+
+
+@app.task(name="library.queue_batch", queue="media")
+def queue_batch(tenant_id, ids, options):
+    with tenant_scope(tenant_id):
+        videos = Video.objects.filter(
+            collection__tenant_id=tenant_id, available=True, pk__in=ids
+        ).order_by("pk")
+        for video in videos:
+            enqueue_analysis(tenant_id, video, repeat=True, options=options)
 
 
 @app.task(name="library.scan", queue="media", retry=IO_RETRY)
-def scan(tenant_id, collection_id, auto_analyze=True):
+def scan(tenant_id, collection_id, auto_analyze=True, options=None):
     with tenant_scope(tenant_id):
         collection = Collection.objects.get(pk=collection_id)
     try:
@@ -125,7 +137,7 @@ def scan(tenant_id, collection_id, auto_analyze=True):
             if video is None:
                 failures += 1
             elif auto_analyze:
-                queued += queue_imported_video(tenant_id, video)
+                queued += queue_imported_video(tenant_id, video, options)
             found.add(relative)
         with tenant_scope(tenant_id):
             present = Video.objects.filter(collection=collection, available=True)
@@ -161,6 +173,8 @@ def publish(tenant_id, run_id, result, rows):
         run.finished_at = timezone.now()
         run.published = True
         run.note = f"{len(rows)} Kapitel"
+        if result.get("transcript", {}).get("failed"):
+            run.note += " · Transkription fehlgeschlagen"
         run.save(update_fields=["payload", "finished_at", "published", "note"])
         Video.objects.filter(pk=video.pk, duration_ms__isnull=True).update(
             duration_ms=omni.milliseconds(result["duration"])
@@ -186,8 +200,9 @@ def analyze(tenant_id, run_id):
         if media.fingerprint(source)[0] != run.version:
             raise ValueError("Quelldatei wurde geändert. Bestand erneut einlesen.")
         with omni.local_source(source) as local:
-            result = omni.analyze(local, progress)
-        rows = omni.chapters(result)
+            result = omni.analyze(local, progress, run.model, run.prompt_version)
+            rows = omni.chapters(result)
+            result["transcript"] = speech.extract(local, progress, result.get("silent_source", False))
         if media.fingerprint(source)[0] != run.version:
             raise ValueError("Datei wurde während der Analyse verändert.")
         publish(tenant_id, run_id, result, rows)
@@ -280,11 +295,35 @@ async def recover_stalled(timestamp):
 
 
 @app.task(name="library.index_upload", queue="media", retry=IO_RETRY)
-def index_upload(tenant_id, collection_id, relative):
+def index_upload(tenant_id, collection_id, relative, options=None):
     with tenant_scope(tenant_id):
         collection = Collection.objects.get(pk=collection_id, tenant_id=tenant_id)
     video = index_video(tenant_id, collection, relative)
     if video is None:
         logger.warning("Upload in Bestand %s konnte nicht für die Analyse importiert werden.", collection_id)
         return
-    queue_imported_video(tenant_id, video)
+    queue_imported_video(tenant_id, video, options)
+
+
+@app.task(name="library.fill_video_info", queue="media")
+def fill_video_info(tenant_id, ids):
+    """Update old imports without touching posters, ratings or analysis jobs."""
+    with tenant_scope(tenant_id):
+        videos = list(Video.objects.select_related("collection").filter(
+            pk__in=ids, collection__tenant_id=tenant_id, available=True, video_info={},
+        ))
+    for video in videos:
+        try:
+            source = media.source_path(video)
+            if media.fingerprint(source)[0] != video.version:
+                continue
+            duration, info = media.probe_video(source)
+            if media.fingerprint(source)[0] != video.version:
+                continue
+        except FILE_ERRORS as exc:
+            logger.warning("Metadaten für Video %s nicht verfügbar: %s", video.pk, exc)
+            continue
+        with tenant_scope(tenant_id):
+            Video.objects.filter(pk=video.pk, version=video.version, video_info={}).update(
+                video_info=info, duration_ms=duration or video.duration_ms,
+            )

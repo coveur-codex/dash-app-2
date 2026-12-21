@@ -11,7 +11,22 @@ from django.conf import settings
 from . import wemm
 
 MODEL = "WeMM-Video-35B-A3B Q4_K_M"
-PROMPT_VERSION = "chapter-index-v1"
+PROMPT_VERSION = "urlaub-schnitt-de-v1"
+PROMPTS = {
+    PROMPT_VERSION: ("Urlaub & Schnitt · Deutsch", wemm.HOLIDAY_PROMPT),
+    "chapter-index-v1": ("Allgemein · Englisch", wemm.PROMPT),
+}
+MODELS = {MODEL: wemm.analyze}
+
+
+def options(data):
+    from django.core.exceptions import BadRequest
+
+    model = data.get("model", MODEL)
+    prompt = data.get("prompt", PROMPT_VERSION)
+    if model not in MODELS or prompt not in PROMPTS:
+        raise BadRequest("Unbekanntes Modell oder Prompt.")
+    return {"model": model, "prompt": prompt}
 
 
 @contextmanager
@@ -27,7 +42,7 @@ def local_source(source):
         yield staged
 
 
-def analyze(source, progress):
+def analyze(source, progress, model, prompt):
     if os.name != "nt":
         raise RuntimeError("WeMM benötigt den Windows-/WSL-Worker auf Bellatrix.")
     if wemm.gpu_busy():
@@ -37,7 +52,7 @@ def analyze(source, progress):
             if time.monotonic() >= deadline:
                 raise TimeoutError("GPU-Speicher ist weiter belegt.")
             time.sleep(5)
-    return wemm.analyze(source, progress)
+    return MODELS[model](source, progress, prompt=PROMPTS[prompt][1])
 
 
 def milliseconds(value):

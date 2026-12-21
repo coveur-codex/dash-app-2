@@ -2,17 +2,19 @@ import mimetypes
 import re
 from uuid import UUID
 from functools import wraps
+from itertools import batched
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.core.paginator import Paginator
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 from procrastinate.contrib.django.models import ProcrastinateJob
 
-from . import media, tasks, wemm
+from . import media, omni, tasks, wemm
 from .models import Analysis, Chapter, Collection, Membership, Video
 from .scope import tenant_scope, user_scope
 from .uploads import upload_collections
@@ -69,9 +71,24 @@ def home(request):
 @member_view
 @require_safe
 def library(request, membership):
-    query = request.GET.get("q", "").strip()[:250]
-    collection_id = request.GET.get("bestand")
-    stars = request.GET.get("sterne")
+    videos, collections, selection, query, stars = filtered_videos(membership, request.GET)
+    runs = Analysis.objects.filter(video_id=OuterRef("pk"), version=OuterRef("version"))
+    active = ProcrastinateJob.objects.filter(status__in=tasks.ACTIVE)
+    videos = videos.annotate(
+        analyzed=Exists(runs.filter(published=True)),
+        pending=Exists(runs.filter(job_id__in=active.values("pk"))),
+    )
+    return render(request, "library/library.html", {
+        "member": membership, "collections": collections, "collection": selection, "query": query,
+        "stars": stars, "tab": "videos", **page(request, videos),
+        "show_upload": membership.editor and upload_collections(membership.tenant_id).exists(),
+    })
+
+
+def filtered_videos(membership, params):
+    query = params.get("q", "").strip()[:250]
+    collection_id = params.get("bestand")
+    stars = params.get("sterne")
     collections = Collection.objects.filter(tenant_id=membership.tenant_id).order_by("name")
     videos = Video.objects.filter(available=True, collection__tenant_id=membership.tenant_id).select_related("collection").order_by("-added_at", "id")
     selection = None
@@ -87,11 +104,7 @@ def library(request, membership):
         videos = videos.filter(stars__isnull=True)
     if stars and stars in "12345" and len(stars) == 1:
         videos = videos.filter(stars=int(stars))
-    return render(request, "library/library.html", {
-        "member": membership, "collections": collections, "collection": selection, "query": query,
-        "stars": stars, "tab": "videos", **page(request, videos),
-        "show_upload": membership.editor and upload_collections(membership.tenant_id).exists(),
-    })
+    return videos, collections, selection, query, stars
 
 
 @member_view
@@ -104,7 +117,11 @@ def scene_search(request, membership):
     if query:
         vector = SearchVector("search_text", config="english")
         terms = SearchQuery(query, config="english", search_type="websearch")
-        scenes = scenes.annotate(document=vector, rank=SearchRank(vector, terms)).filter(document=terms)
+        german = SearchVector("search_text", config="german")
+        de_terms = SearchQuery(query, config="german", search_type="websearch")
+        scenes = scenes.annotate(
+            document=vector, german=german, rank=SearchRank(vector, terms) + SearchRank(german, de_terms)
+        ).filter(Q(document=terms) | Q(german=de_terms))
         scenes = scenes.order_by("-rank", "-analysis__finished_at", "id")
     else:
         scenes = scenes.order_by("-analysis__finished_at", "position", "id")
@@ -127,11 +144,12 @@ def video_detail(request, membership, video_id):
     scenes = current_chapters(membership.tenant_id).filter(analysis__video=video).order_by("position")
     chapter_id = request.GET.get("kapitel", "")
     selected = scenes.filter(pk=int(chapter_id)).first() if chapter_id.isdecimal() and len(chapter_id) < 19 else None
-    latest = video.analyses.filter(version=video.version).order_by("-created_at").first()
+    latest = video.analyses.defer("payload").filter(version=video.version).order_by("-created_at").first()
     status = None
     if latest and latest.job_id:
         status = ProcrastinateJob.objects.filter(pk=latest.job_id).values_list("status", flat=True).first()
     return render(request, "library/video.html", {
+        "transcript": video.analyses.filter(published=True, version=video.version).values_list("payload__transcript", flat=True).first(),
         "member": membership, "video": video, "scenes": scenes, "selected": selected,
         "start": f"{selected.start_ms / 1000:.3f}" if selected else "",
         "latest": latest, "status": STATUSES.get(status), "pending": status in tasks.ACTIVE,
@@ -143,7 +161,7 @@ def video_detail(request, membership, video_id):
 @require_safe
 def job_list(request, membership):
     collections = list(Collection.objects.filter(tenant_id=membership.tenant_id).order_by("name"))
-    runs = list(Analysis.objects.filter(video__collection__tenant_id=membership.tenant_id).select_related("video").order_by("-created_at")[:100])
+    runs = list(Analysis.objects.defer("payload").filter(video__collection__tenant_id=membership.tenant_id).select_related("video").order_by("-created_at")[:100])
     ids = {run.job_id for run in runs if run.job_id}
     ids.update(collection.scan_job_id for collection in collections if collection.scan_job_id)
     statuses = dict(ProcrastinateJob.objects.filter(pk__in=ids).values_list("id", "status"))
@@ -161,7 +179,7 @@ def start_scan(request, membership, collection_id):
     collection = get_object_or_404(Collection, pk=collection_id, tenant_id=membership.tenant_id)
     tasks.enqueue_scan(
         membership.tenant_id, collection, previews_only=request.POST.get("action") == "previews",
-        auto_analyze="skip_analysis" not in request.POST,
+        auto_analyze="skip_analysis" not in request.POST, options=omni.options(request.POST),
     )
     return redirect("jobs", tenant=membership.tenant.slug)
 
@@ -171,7 +189,7 @@ def start_scan(request, membership, collection_id):
 def start_analysis(request, membership, video_id):
     editor(membership)
     video = get_object_or_404(Video, pk=video_id, collection__tenant_id=membership.tenant_id, available=True)
-    tasks.enqueue_analysis(membership.tenant_id, video, repeat=True)
+    tasks.enqueue_analysis(membership.tenant_id, video, repeat=True, options=omni.options(request.POST))
     return redirect("video", tenant=membership.tenant.slug, video_id=video.pk)
 
 
@@ -179,6 +197,17 @@ def start_analysis(request, membership, video_id):
 @require_POST
 def bulk_analysis(request, membership):
     editor(membership)
+    options = omni.options(request.POST)
+    if request.POST.get("scope") == "all":
+        videos = filtered_videos(membership, request.POST)[0]
+        ids = videos.order_by("pk").values_list("pk", flat=True)
+        count = 0
+        for batch in batched(ids.iterator(), 200):
+            count += len(batch)
+            tasks.queue_batch.defer(tenant_id=str(membership.tenant_id), ids=list(map(str, batch)), options=options)
+        messages.info(request, f"Der Medien-Worker prüft {count} Videos und reiht sie zur Analyse ein. "
+                               "Laufende und wartende Aufträge bleiben unverändert.")
+        return redirect("jobs", tenant=membership.tenant.slug)
     ids = request.POST.getlist("videos")
     try:
         selected = {UUID(value) for value in ids}
@@ -192,7 +221,7 @@ def bulk_analysis(request, membership):
     if len(videos) != len(selected):
         raise Http404
     for video in videos:
-        tasks.enqueue_analysis(membership.tenant_id, video)
+        tasks.enqueue_analysis(membership.tenant_id, video, repeat=True, options=options)
     return redirect("jobs", tenant=membership.tenant.slug)
 
 

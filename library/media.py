@@ -70,20 +70,31 @@ def video_paths(root):
                 yield path.relative_to(root).as_posix()
 
 
-def duration_ms(path):
+def probe_video(path):
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-         "stream=duration:format=duration", "-of", "json", *input_options(path), str(path)],
+         "stream=duration,width,height,color_transfer:stream_side_data=side_data_type:format=duration", "-of", "json", *input_options(path), str(path)],
         capture_output=True, check=True, timeout=30,
     )
     probe = json.loads(result.stdout)
     if not probe.get("streams"):
         raise ValueError("Datei enthält keine Videospur.")
-    raw = probe["streams"][0].get("duration") or probe.get("format", {}).get("duration")
+    stream = probe["streams"][0]
+    raw = stream.get("duration")
     if raw in (None, "N/A"):
-        return None
-    duration = float(raw)
-    return round(duration * 1000) if math.isfinite(duration) and duration > 0 else None
+        raw = probe.get("format", {}).get("duration")
+    seconds = float(raw) if raw not in (None, "N/A") else 0
+    duration = round(seconds * 1000) if math.isfinite(seconds) and seconds > 0 else None
+    transfer = stream.get("color_transfer")
+    if any("DOVI" in item.get("side_data_type", "") for item in stream.get("side_data_list", [])):
+        dynamic_range = "HDR · DV"
+    elif transfer in ("smpte2084", "arib-std-b67"):
+        dynamic_range = "HDR · PQ" if transfer == "smpte2084" else "HDR · HLG"
+    elif transfer in ("bt709", "smpte170m", "bt470bg", "bt470m", "iec61966-2-1", "bt2020-10", "bt2020-12"):
+        dynamic_range = "SDR"
+    else:
+        dynamic_range = "HDR ?"
+    return duration, {"width": stream.get("width"), "height": stream.get("height"), "range": dynamic_range}
 
 
 def preview_path(tenant_id, video_id, version, position_ms):

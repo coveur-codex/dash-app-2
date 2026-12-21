@@ -1,0 +1,24 @@
+{% load analysis l10n %}
+<section aria-label="Sprachtranskript">
+  <h2>Sprachtranskript</h2>
+  {% if transcript.failed %}
+    <p class="empty">Transkription fehlgeschlagen. Bitte das Bellatrix-Protokoll prüfen.</p>
+  {% elif transcript.silent %}
+    <p class="empty">Das Video hat keine Tonspur.</p>
+  {% elif transcript.segments %}
+    <p class="subtle">Originalsprache · Automatisch erkannt. Eine Zeitmarke startet die Wiedergabe.</p>
+    {% if transcript.speaker_error %}<p>Sprecherzuordnung fehlgeschlagen.</p>{% endif %}
+    <div class="transcript panel">
+      {% for line in transcript.segments %}
+        <a href="{{ file_url }}#t={{ line.start_ms|seconds }}" data-seek="{{ line.start_ms|unlocalize }}">
+          <span><time>{{ line.start_ms|timecode }}</time> – {{ line.end_ms|timecode }} · {{ line.language|upper }}{% if line.speaker %} · {{ line.speaker }}{% endif %}</span>
+          {{ line.text }}
+        </a>
+      {% endfor %}
+    </div>
+  {% elif transcript %}
+    <p class="empty">Keine Sprache erkannt.</p>
+  {% else %}
+    <p class="empty">Noch kein Transkript. Eine neue Videoanalyse erstellt es.</p>
+  {% endif %}
+</section>

@@ -40,3 +40,14 @@ class Command(BaseCommand):
 
             cursor.execute("GRANT INSERT ON auth_user, library_tenant, library_membership TO dash2_app")
             cursor.execute("GRANT UPDATE (editor) ON library_membership TO dash2_app")
+
+        # The owner sees all tenants. Send only IDs to the scoped media worker.
+        from itertools import batched
+        from library.models import Video
+        from library.tasks import fill_video_info
+
+        missing = Video.objects.filter(available=True, video_info={})
+        for tenant_id in missing.values_list("collection__tenant_id", flat=True).distinct():
+            ids = missing.filter(collection__tenant_id=tenant_id).values_list("pk", flat=True)
+            for batch in batched(ids.iterator(), 100):
+                fill_video_info.defer(tenant_id=str(tenant_id), ids=list(map(str, batch)))

@@ -1,0 +1,8 @@
+{% load analysis %}
+{% analysis_choices as choices %}
+<label>Modell
+  <select name="model">{% for name in choices.models %}<option>{{ name }}</option>{% endfor %}</select>
+</label>
+<label>Prompt
+  <select name="prompt">{% for key, choice in choices.prompts.items %}<option value="{{ key }}">{{ choice.0 }}</option>{% endfor %}</select>
+</label>

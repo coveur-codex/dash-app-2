@@ -2,6 +2,7 @@
 {% block title %}Aufträge{% endblock %}
 {% block content %}
 <div class="heading"><h1>Aufträge</h1><a class="button" href="{% url 'jobs' member.tenant.slug %}">Aktualisieren</a></div>
+{% for message in messages %}<p class="panel" role="status">{{ message }}</p>{% endfor %}
 <section>
   <h2>Videobestände</h2>
   {% for item, status in collections %}
@@ -9,7 +10,8 @@
     <div><strong>{{ item.name }}</strong>
     {% if status or item.scan_note %}<p class="subtle">{{ status|default:"" }}{% if item.scan_note %} · {{ item.scan_note }}{% endif %}</p>{% endif %}</div>
     {% if member.editor %}
-    <form method="post" action="{% url 'scan' member.tenant.slug item.pk %}">{% csrf_token %}
+    <form class="filters" method="post" action="{% url 'scan' member.tenant.slug item.pk %}">{% csrf_token %}
+      {% include "library/options.html" %}
       <label><input type="checkbox" name="skip_analysis"> Ohne automatische Szenenanalyse</label>
       <button type="submit" {% if status == 'Wartet' or status == 'Läuft' %}disabled{% endif %}>Ordner einlesen</button>
       <button type="submit" name="action" value="previews" {% if status == 'Wartet' or status == 'Läuft' %}disabled{% endif %}>Fehlende Szenenbilder erstellen</button>
@@ -23,7 +25,7 @@
   {% for item, status in runs %}
     <div class="panel list-row">
       <div><a class="tile-title" href="{% url 'video' member.tenant.slug item.video_id %}">{{ item.video.name }}</a>
-      <p class="subtle">{{ item.created_at|date:"d.m.Y H:i" }}{% if item.note %} · {{ item.note }}{% endif %}</p></div>
+      <p class="subtle">{{ item.model }} · {{ item.prompt_label }} · {{ item.created_at|date:"d.m.Y H:i" }}{% if item.note %} · {{ item.note }}{% endif %}</p></div>
       <span class="status">{{ status }}</span>
     </div>
   {% empty %}<p class="empty">Noch keine Analysen.</p>{% endfor %}

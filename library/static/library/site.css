@@ -93,3 +93,19 @@ video { display: block; width: 100%; min-height: 14rem; max-height: 68vh; backgr
 }
 .stack > p { display: grid; gap: .3rem; }
 .stack .helptext { color: var(--muted); font-size: .85rem; }
+
+.badges { position: absolute; inset-inline: .5rem; display: flex; justify-content: space-between; gap: .3rem; pointer-events: none; }
+.top-badges { top: .5rem; }
+.bottom-badges { bottom: .5rem; }
+.badges > span { background: rgb(6 12 9 / 88%); color: #fff; padding: .18rem .42rem; border-radius: .3rem; font-size: .76rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.badges .done { color: var(--accent); }
+.filters label, .stack label { min-width: 0; max-width: 100%; }
+select { min-width: 0; max-width: 100%; }
+.analysis small { flex-basis: 100%; }
+.list-row, .heading.detail { flex-wrap: wrap; }
+.list-row .filters { margin: 0; }
+.transcript { max-height: 26rem; overflow: auto; margin-top: .75rem; }
+.transcript a { display: block; padding-block: .65rem; overflow-wrap: anywhere; }
+.transcript a + a { border-top: 1px solid var(--border); }
+.transcript span { display: block; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.transcript time { color: var(--accent); }

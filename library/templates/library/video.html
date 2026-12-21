@@ -5,7 +5,8 @@
 <div class="heading detail">
   <div><h1>{{ video.name }}</h1><p class="subtle">{{ video.collection.name }}</p></div>
   {% if member.editor %}
-  <form method="post" action="{% url 'analyze' member.tenant.slug video.pk %}">{% csrf_token %}
+  <form class="filters" method="post" action="{% url 'analyze' member.tenant.slug video.pk %}">{% csrf_token %}
+    {% include "library/options.html" %}
     <button class="primary" type="submit" {% if pending %}disabled{% endif %}>Video analysieren</button>
   </form>
   {% endif %}
@@ -22,9 +23,11 @@
         {% if video.stars %}<button type="submit" name="sterne" value="0">Entfernen</button>{% endif %}
       </form>
       {% elif video.stars %}<span class="stars">{{ video.stars }} ★</span>{% endif %}
+      {% if latest %}<p class="subtle">{{ latest.model }} · {{ latest.prompt_label }}</p>{% endif %}
       {% if status %}<p>Analyse · {{ status }}{% if latest.note %} · {{ latest.note }}{% endif %}</p>{% endif %}
       {% if video.note %}<p>{{ video.note }}</p>{% endif %}
     </div>
+    {% include "library/transcript.html" %}
   </div>
   <section class="chapter-list">
     <h2>Kapitel</h2>

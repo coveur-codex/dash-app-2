@@ -1,11 +1,15 @@
 const selection = document.querySelector("#analysis-selection");
 if (selection) {
-    const button = selection.querySelector("button");
+    const button = selection.querySelector('button[name="scope"][value="selected"]');
     const checkboxes = document.querySelectorAll('input[form="analysis-selection"]');
     const sync = () => {
         button.disabled = !Array.from(checkboxes).some((checkbox) => checkbox.checked);
     };
     checkboxes.forEach((checkbox) => checkbox.addEventListener("change", sync));
+    selection.addEventListener("submit", (event) => {
+        if (event.submitter?.value === "all" && !confirm(event.submitter.textContent.trim() +
+            "? Bereits analysierte Videos werden erneut verarbeitet.")) event.preventDefault();
+    });
     sync();
 }
 
@@ -19,8 +23,8 @@ if (player) {
             player.currentTime = time;
             player.play().catch(() => {});
             document.querySelectorAll(".chapter[aria-current]").forEach((item) => item.removeAttribute("aria-current"));
-            link.closest(".chapter").setAttribute("aria-current", "true");
-            history.replaceState(null, "", link.href);
+            link.closest(".chapter")?.setAttribute("aria-current", "true");
+            if (link.closest(".chapter")) history.replaceState(null, "", link.href);
         });
     });
 }

@@ -127,7 +127,7 @@ class SetupUploadTests(TestCase):
                 destination.write_bytes(b"jpeg")
 
             args = (str(self.tenant.pk), str(self.collection.pk))
-            with patch("library.media.duration_ms", return_value=3000), patch(
+            with patch("library.media.probe_video", return_value=(3000, {"width": 640})), patch(
                 "library.media.create_preview", side_effect=poster
             ):
                 tasks.scan(*args, auto_analyze=False)
@@ -174,7 +174,7 @@ class SetupUploadTests(TestCase):
                 destination.write_bytes(b"jpeg")
 
             args = (str(self.tenant.pk), str(self.collection.pk))
-            with patch("library.media.duration_ms", return_value=3000), patch(
+            with patch("library.media.probe_video", return_value=(3000, {"width": 640})), patch(
                 "library.media.create_preview", side_effect=poster
             ):
                 tasks.index_video(self.tenant.pk, self.collection, "old.mp4")
@@ -399,3 +399,112 @@ class ScenePreviewTests(TestCase):
                 response = self.client.get(reverse("scene-preview", args=[self.tenant.slug, self.chapter.pk]))
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(b"".join(response.streaming_content).startswith(b"\xff\xd8"))
+
+
+class AnalysisFeatureTests(TestCase):
+    def setUp(self):
+        self.editor = get_user_model().objects.create_user(username="trip")
+        self.tenant = Tenant.objects.create(name="Trip", slug="trip")
+        Membership.objects.create(user=self.editor, tenant=self.tenant, editor=True)
+        self.collection = Collection.objects.create(tenant=self.tenant, name="Trip", folder="trip")
+        self.video = Video.objects.create(
+            collection=self.collection, relative_path="coast.mp4", size_bytes=12, version="v1",
+            duration_ms=125100, video_info={"width": 3840, "height": 2160, "range": "HDR · PQ"},
+        )
+        self.client.force_login(self.editor)
+
+    def test_badges_and_transcript(self):
+        from .models import Analysis
+
+        response = self.client.get("/t/trip/")
+        for text in ("02:05", "3840 × 2160", "HDR · PQ", "Nicht analysiert", "Urlaub &amp; Schnitt"):
+            self.assertContains(response, text)
+        run = Analysis.objects.create(video=self.video, version="v1", published=True, payload={
+            "transcript": {"segments": [{"start_ms": 65432, "end_ms": 67000, "language": "de",
+                                         "text": "Am Meer", "speaker": "Sprecher 1"}]},
+        })
+        self.assertContains(self.client.get("/t/trip/"), "✓ Analysiert")
+        response = self.client.get(f"/t/trip/videos/{self.video.pk}/")
+        for text in ('data-seek="65432"', "01:05.432", "Am Meer", "DE", "Sprecher 1"):
+            self.assertContains(response, text)
+        run.version = "old"
+        run.save()
+        self.assertNotContains(self.client.get("/t/trip/"), "✓ Analysiert")
+
+    def test_bulk_across_pages_uses_filters_and_scopes(self):
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import tasks, omni
+        from .models import Analysis
+
+        Video.objects.bulk_create([
+            Video(collection=self.collection, relative_path=f"trip{i}.mp4", size_bytes=1, version="v1")
+            for i in range(25)
+        ])
+        other = Collection.objects.create(tenant=Tenant.objects.create(slug="else"), folder="other")
+        Video.objects.create(collection=other, relative_path="trip.mp4", size_bytes=1, version="v1")
+        url = "/t/trip/videos/analyse/"
+        self.assertEqual(self.client.post(url, {"scope": "all", "model": "invalid"}).status_code, 400)
+        self.assertEqual(self.client.post(url, {"scope": "all", "prompt": "invalid"}).status_code, 400)
+        self.assertEqual(self.client.post(url, {
+            "scope": "all", "q": "trip", "prompt": "chapter-index-v1", "model": omni.MODEL,
+        }).status_code, 302)
+        job = ProcrastinateJob.objects.get(task_name="library.queue_batch")
+        tasks.queue_batch(**job.args)
+        tasks.queue_batch(**job.args)
+        self.assertEqual(Analysis.objects.count(), 25)
+        self.assertEqual(Analysis.objects.filter(
+            video__collection=self.collection, model=omni.MODEL, prompt_version="chapter-index-v1"
+        ).count(), 25)
+        self.assertContains(self.client.get("/t/trip/"), "In Arbeit")
+        self.assertEqual(self.client.post(url, {"videos": [self.video.pk]}).status_code, 302)
+        self.assertEqual(self.video.analyses.get().prompt_version, omni.PROMPT_VERSION)
+
+    def test_metadata_refresh_never_queues_analysis(self):
+        from . import tasks
+        self.video.video_info = {}
+        self.video.save()
+        with patch("library.media.fingerprint", return_value=("v1", 12)), patch(
+            "library.media.probe_video", return_value=(None, {"range": "SDR"})
+        ):
+            tasks.fill_video_info(str(self.tenant.pk), [str(self.video.pk)])
+        self.video.refresh_from_db()
+        self.assertEqual(self.video.video_info["range"], "SDR")
+        self.assertEqual(self.video.duration_ms, 125100)
+        self.assertFalse(self.video.analyses.exists())
+
+
+class LocalMediaTests(SimpleTestCase):
+    def test_transfer_metadata(self):
+        import json
+        from .media import probe_video
+        for transfer, expected in (("smpte2084", "HDR · PQ"), ("arib-std-b67", "HDR · HLG"),
+                                   ("bt709", "SDR"), ("unknown", "HDR ?")):
+            with patch("library.media.subprocess.run") as run:
+                run.return_value.stdout = json.dumps({
+                    "streams": [{"duration": "N/A", "color_transfer": transfer}],
+                    "format": {"duration": "1.25"},
+                })
+                duration, info = probe_video(Path("test.mp4"))
+                self.assertEqual((duration, info["range"]), (1250, expected))
+
+    def test_german_fields_and_speakers(self):
+        from types import SimpleNamespace
+        from . import speech, wemm
+
+        row = wemm.chapter({"start": 0, "stop": 2, "text":
+            "Am See | Ein Boot legt ab. | Handlungen: Abfahrt | Objekte: Boot | Personen: keine | Umgebung: See"}, 2)
+        self.assertEqual(row["tags"]["objects"], ["boot"])
+        self.assertEqual(row["missing_fields"], [])
+        with patch("library.speech.recognizer") as model, patch("library.speech.read_audio", return_value=range(64000)):
+            model.return_value.transcribe.return_value = ([
+                SimpleNamespace(start=0, end=1.2, text="Hallo"),
+                SimpleNamespace(start=2, end=3.8, text="Hello"),
+            ], SimpleNamespace(language="de"))
+            model.return_value.detect_language.side_effect = [("de", .8, []), ("en", .9, [])]
+            with patch.dict("os.environ", {"DIARIZATION_MODEL": ""}):
+                rows = speech.transcribe(None, lambda _: None)["segments"]
+        speech.assign_speakers(rows, [(SimpleNamespace(start=0, end=2.1), "a"),
+                                      (SimpleNamespace(start=2.1, end=4), "b")])
+        self.assertEqual(rows[1], {"start_ms": 2000, "end_ms": 3800, "language": "en",
+                                   "speaker": "Sprecher 2", "text": "Hello"})
+        self.assertTrue(speech.extract(None, None, True)["silent"])

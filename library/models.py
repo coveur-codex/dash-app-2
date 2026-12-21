@@ -40,11 +40,19 @@ class Video(models.Model):
     version = models.CharField(max_length=64)
     size_bytes = models.PositiveBigIntegerField()
     duration_ms = models.PositiveBigIntegerField(null=True)
+    video_info = models.JSONField(default=dict)
     poster_ms = models.PositiveBigIntegerField(null=True)
     stars = models.PositiveSmallIntegerField(null=True)
     available = models.BooleanField(default=True)
     note = models.CharField(max_length=250, blank=True)
     added_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def duration_label(self):
+        if self.duration_ms is None:
+            return "–:––"
+        minutes, seconds = divmod(self.duration_ms // 1000, 60)
+        return f"{minutes:02}:{seconds:02}"
 
     @property
     def name(self):
@@ -72,6 +80,11 @@ class Analysis(models.Model):
     published = models.BooleanField(default=False)
     note = models.CharField(max_length=250, blank=True)
     payload = models.JSONField(null=True)
+
+    @property
+    def prompt_label(self):
+        from .omni import PROMPTS
+        return PROMPTS.get(self.prompt_version, (self.prompt_version,))[0]
 
     class Meta:
         constraints = [

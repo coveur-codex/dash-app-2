@@ -17,7 +17,7 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from django.views.decorators.http import require_http_methods
 from procrastinate.exceptions import ConnectorException
 
-from . import media
+from . import media, omni
 from .models import Collection, Membership
 from .scope import tenant_scope, user_scope
 from .tasks import index_upload
@@ -170,6 +170,7 @@ def accept_upload(request, membership, collections):
     collection = next((item for item in collections if str(item.pk) == chosen), None)
     if collection is None:
         raise Http404
+    options = omni.options(request.POST)
     files = request.FILES.getlist("video")
     if not files:
         return show_form(request, membership, collections, ["Bitte Videos auswählen."], 400, chosen)
@@ -194,7 +195,7 @@ def accept_upload(request, membership, collections):
         saved += 1
         try:
             index_upload.defer(
-                tenant_id=str(membership.tenant_id), collection_id=str(collection.pk), relative=relative
+                tenant_id=str(membership.tenant_id), collection_id=str(collection.pk), relative=relative, options=options
             )
         except (DatabaseError, ConnectorException):
             without_job.append(relative)

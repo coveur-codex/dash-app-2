@@ -17,6 +17,19 @@ Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Z
 
 Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_ALLOWED_HOSTS` eintragen. `PORT` bestimmt den veröffentlichten Port, zum Beispiel `PORT=8080`. Nach einer Änderung `docker compose up -d` ausführen. `docker compose ps -a` zeigt den Zustand, `docker compose port web 8080` die tatsächlich veröffentlichte Adresse. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
 
+## Videoübersicht und Analyse
+
+Die Titelbilder zeigen die Laufzeit in Minuten und Sekunden, die gespeicherte Pixelauflösung, den Analysestatus der aktuellen Dateiversion und den Dynamikumfang. FFprobe liest die erste Videospur. PQ, HLG und Dolby Vision gelten als HDR. Bei fehlender oder unklarer Kennzeichnung erscheint „HDR ?“. Beim Update gibt der Migrationsdienst fehlende Metadaten an den Medien-Worker. Er ergänzt sie im Hintergrund, ohne eine KI-Analyse auszulösen.
+
+Bei Einzelvideos, in der Übersicht, beim Upload und beim Ordnerimport stehen das Modell WeMM-Video-35B-A3B Q4_K_M und zwei Prompts zur Wahl.
+
+- **Urlaub & Schnitt · Deutsch** ist voreingestellt. Titel, Beschreibungen und Tags sind auf Deutsch angefordert. Der Prompt berücksichtigt Reiseetappen, Handlungswechsel, Kamerabewegungen, Originalton und mögliche Schnittstellen.
+- **Allgemein · Englisch** verwendet den bisherigen Kapitelprompt.
+
+**Alle … analysieren** erfasst die aktuelle Trefferliste über alle Seiten. Ohne Filter umfasst sie alle verfügbaren Videos des Mandanten. Der Medien-Worker verteilt die Aufträge in Gruppen von bis zu 200 Videos. Bei manueller Auswahl werden auch fertige Analysen neu erstellt. Alte Ergebnisse bleiben bis zur erfolgreichen Veröffentlichung sichtbar. Wartende und laufende Aufträge behalten ihre ursprüngliche Auswahl. Beim automatischen Import werden fertige Analysen übersprungen.
+
+Für deutsche Kapitel und ein Transkript bei älteren Videos nach dem Update den deutschen Prompt wählen und die Analyse erneut starten. Die Szenengrenzen sind bei 2 Bildern pro Sekunde Anhaltspunkte für den Schnitt und können von Bildwechseln abweichen.
+
 ## Szenenbilder
 
 Bei unterschiedlichen Benutzer-IDs für `web` und `media` müssen beide Dienste dieselbe Gruppe für das Volume `vorschauen` verwenden. Der Medien-Worker speichert JPEGs mit Modus `0640`. Bei älteren Bildern mit Modus `0600` stellt **Fehlende Szenenbilder erstellen** das Gruppenleserecht wieder her. Für Titelbilder den Bestand erneut einlesen.
@@ -63,6 +76,30 @@ $env:OMNI_STAGE_ROOT = "D:\Dash2\Arbeitskopien"
 `VIDEOS_ROOT` muss dieselben Unterordner wie `VIDEO_DIR` auf dem Home-Server enthalten. `OMNI_STAGE_ROOT` ist optional und hält pro Auftrag eine temporäre lokale Kopie. Der Medien-Worker auf dem Home-Server erzeugt die Kapitelbilder anhand der von Bellatrix ermittelten Zeitmarken.
 
 Für die erste Version gelten die Kontextgrenzen des vorhandenen WeMM-Adapters. Bei 320 px und 2 FPS liegt die Grenze je nach Clip ungefähr bei 34 Minuten. Die Kapitel können später über die gespeicherte Originaldateiversion und Zeitmarken als Grundlage für eine Schnittliste dienen.
+
+## Sprachtranskript auf Bellatrix
+
+Beim Update den Bellatrix-Worker beenden, auf beiden Rechnern denselben Code beziehen und die Docker-Dienste wie oben neu bauen. In der bestehenden Bellatrix-Umgebung vor dem Neustart die Abhängigkeiten aktualisieren.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-worker.txt
+.\BELLATRIX-szenen.bat
+```
+
+Nach der Kapitelanalyse verarbeitet faster-whisper die vollständige erste Tonspur lokal auf der CPU. Das mehrsprachige Modell `small` wird bei der ersten Nutzung von Hugging Face geladen. Für Offline-Betrieb vor dem Start `ASR_MODEL` auf ein lokales mehrsprachiges CTranslate2-Modell setzen. Der Worker braucht Zugriff auf FFmpeg. Es wird keine Tonspur an einen Transkriptionsdienst übertragen.
+
+Die Videoansicht zeigt die erkannten Passagen in Originalsprache mit Start, Ende und geschätztem Sprachkürzel. Ein Klick springt zur Stelle im Video. Bei sehr kurzen oder unsicheren Passagen wird die erkannte Hauptsprache verwendet. Hintergrundmusik, Wind, überlappende Stimmen und Sprachwechsel können zu Fehlern oder Auslassungen führen. Bei einem Fehler bleiben die neuen Kapitel verfügbar und der Auftrag weist auf das fehlende Transkript hin.
+
+### Optionale Sprecherunterscheidung
+
+Für anonyme Sprecherlabels das Modell [pyannote Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) nach Zustimmung zu seinen Nutzungsbedingungen vollständig lokal bereitstellen. Auf Bellatrix zusätzlich die zu PyTorch und TorchCodec passenden FFmpeg-Bibliotheken installieren. In derselben PowerShell vor dem Start des Workers ausführen:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "pyannote.audio==4.2.0"
+$env:DIARIZATION_MODEL = "D:\Modelle\speaker-diarization-community-1"
+```
+
+Pro Passage wird die Stimme mit der größten zeitlichen Überschneidung angezeigt. „Sprecher 1“ gilt nur innerhalb des Videos. Ohne diese Einstellung bleibt das Transkript ohne Sprecherlabels.
 
 ## Vorhandene v1-Ergebnisse übernehmen
 
