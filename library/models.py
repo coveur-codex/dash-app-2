@@ -74,6 +74,7 @@ class Analysis(models.Model):
     version = models.CharField(max_length=64)
     model = models.CharField(max_length=100)
     prompt_version = models.CharField(max_length=100)
+    transcript_job_id = models.PositiveBigIntegerField(null=True, blank=True)
     schema_version = models.PositiveSmallIntegerField(default=1)
     job_id = models.PositiveBigIntegerField(null=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -85,6 +86,8 @@ class Analysis(models.Model):
     @property
     def prompt_label(self):
         from .omni import PROMPTS
+        if self.prompt_version == "urlaub-schnitt-de-v1":
+            return "Urlaub & Schnitt · Deutsch (v1)"
         return PROMPTS.get(self.prompt_version, (self.prompt_version,))[0]
 
     class Meta:

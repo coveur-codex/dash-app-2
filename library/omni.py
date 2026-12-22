@@ -11,7 +11,7 @@ from django.conf import settings
 from . import wemm
 
 MODEL = "WeMM-Video-35B-A3B Q4_K_M"
-PROMPT_VERSION = "urlaub-schnitt-de-v1"
+PROMPT_VERSION = "urlaub-schnitt-de-v2"
 PROMPTS = {
     PROMPT_VERSION: ("Urlaub & Schnitt · Deutsch", wemm.HOLIDAY_PROMPT),
     "chapter-index-v1": ("Allgemein · Englisch", wemm.PROMPT),
@@ -24,6 +24,8 @@ def options(data):
 
     model = data.get("model", MODEL)
     prompt = data.get("prompt", PROMPT_VERSION)
+    if prompt == "urlaub-schnitt-de-v1":
+        prompt = PROMPT_VERSION
     if model not in MODELS or prompt not in PROMPTS:
         raise BadRequest("Unbekanntes Modell oder Prompt.")
     return {"model": model, "prompt": prompt}
@@ -52,6 +54,8 @@ def analyze(source, progress, model, prompt):
             if time.monotonic() >= deadline:
                 raise TimeoutError("GPU-Speicher ist weiter belegt.")
             time.sleep(5)
+    if prompt == "urlaub-schnitt-de-v1":  # Backlog created before the language check.
+        prompt = PROMPT_VERSION
     return MODELS[model](source, progress, prompt=PROMPTS[prompt][1])
 
 

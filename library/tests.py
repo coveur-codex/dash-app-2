@@ -135,7 +135,7 @@ class SetupUploadTests(TestCase):
                 (root / "second.mp4").write_bytes(b"video")
                 for name in ("first.mp4", "first.mp4", "second.mp4", "missing.mp4"):
                     tasks.index_upload(*args, name)
-            jobs = ProcrastinateJob.objects.filter(queue_name="omni", task_name="library.omni")
+            jobs = ProcrastinateJob.objects.filter(queue_name="omni_v2", task_name="library.omni")
             self.assertEqual(jobs.count(), 2)
             self.assertCountEqual(
                 Video.objects.filter(analyses__job_id__in=jobs.values("pk")).values_list("relative_path", flat=True),
@@ -684,3 +684,108 @@ class AnalysisHistoryTests(TestCase):
             self.video.version = "version2"
             self.video.save()
             self.assertEqual(self.client.get(url).status_code, 404)
+
+
+class GermanWorkerTests(SimpleTestCase):
+    def test_runtime_default_does_not_replace_selected_prompt(self):
+        from unittest.mock import Mock
+        from . import wemm
+
+        runtime = Mock()
+        runtime.configure_sections.side_effect = lambda meta: meta.update(prompt="Default English prompt")
+        meta = {"seconds": 12, "silent_source": True}
+        wemm.configure_prompt(runtime, meta, wemm.HOLIDAY_PROMPT)
+        self.assertIn("ausschließlich auf Deutsch", meta["prompt"])
+        self.assertIn("stumm", meta["prompt"])
+        self.assertNotIn("English", meta["prompt"])
+        self.assertTrue(meta["german"])
+        wemm.configure_prompt(runtime, meta, wemm.PROMPT)
+        self.assertIn("English chapter index", meta["prompt"])
+        self.assertFalse(meta["german"])
+
+    def test_english_chapters_trigger_german_retry(self):
+        import json
+        from unittest.mock import Mock
+        from . import wemm
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "verified").touch()
+            meta = {"prompt": wemm.HOLIDAY_PROMPT, "german": True, "seconds": 8,
+                    "section_limits": [0], "timeline_end": 8}
+            (root / "job.json").write_text(json.dumps(meta))
+            runtime = Mock(HOME=root, BIN=root / "verified", MODELS={wemm.MODEL: root}, MAX_CONTEXT=1000)
+            runtime.context_for.return_value = 100
+            runtime.gpu_plan.return_value = [1]
+            runtime.parse_sections.side_effect = lambda answer, bounds: [{"start": 0, "stop": 8, "text": answer}]
+            english = "Beach | The camera shows a beach. | Actions: walking | Objects: sand | People: none | Setting: beach"
+            german = "Strand | Die Kamera zeigt einen Strand. | Handlungen: gehen | Objekte: Sand | Personen: keine | Umgebung: Strand"
+            runtime.infer.side_effect = [{"answer": text, "end": "stop"} for text in (english, german)]
+            with patch.object(wemm, "load_runtime", return_value=runtime), patch.dict(os.environ):
+                wemm.infer_linux(root)
+                result = json.loads((root / "result.json").read_text())
+                self.assertIn("Korrektur", result["prompt"])
+                self.assertEqual(result["chapters"][0]["tags"]["setting"], ["strand"])
+                self.assertEqual(result["attempts"], 2)
+                runtime.infer.side_effect = [{"answer": english, "end": "stop"} for _ in range(2)]
+                with self.assertRaises(wemm.LanguageError):
+                    wemm.infer_linux(root)
+
+    def test_language_refinement_failure_preserves_spoken_text(self):
+        from types import SimpleNamespace
+        from . import speech
+
+        with patch("library.speech.recognizer") as model, patch("library.speech.read_audio", return_value=range(48000)), \
+                patch.dict(os.environ, {"DIARIZATION_MODEL": ""}), self.assertLogs("library.speech"):
+            model.return_value.transcribe.return_value = ([
+                SimpleNamespace(start=.25, end=2, text="Guten Morgen"),
+            ], SimpleNamespace(language="de"))
+            model.return_value.detect_language.side_effect = RuntimeError("unavailable")
+            result = speech.extract(None, lambda _: None, False)
+        self.assertEqual(result["segments"][0]["text"], "Guten Morgen")
+        self.assertEqual(result["segments"][0]["language"], "de")
+
+    def test_missing_model_explained_without_leaking_paths(self):
+        from . import speech
+        with patch.object(speech, "read_audio", return_value=[]), self.assertLogs("library.speech"), \
+                patch.object(speech, "recognizer", side_effect=RuntimeError("/private/path")):
+            result = speech.extract(None, lambda _: None, False)
+        self.assertTrue(result["failed"])
+        self.assertIn("ASR_MODEL", result["reason"])
+        self.assertNotIn("/private/path", result["reason"])
+
+
+class TranscriptRepairTests(TestCase):
+    def test_only_transcript_preserves_existing_analysis(self):
+        from django.urls import reverse
+        from django.utils import timezone
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import tasks
+        from .models import Analysis
+
+        user = get_user_model().objects.create_user(username="transcript")
+        tenant = Tenant.objects.create(slug="test")
+        membership = Membership.objects.create(user=user, tenant=tenant)
+        collection = Collection.objects.create(tenant=tenant, folder="clips")
+        video = Video.objects.create(collection=collection, relative_path="clip.mp4", size_bytes=1, version="v1")
+        run = Analysis.objects.create(video=video, version=video.version, published=True, finished_at=timezone.now(),
+                                      payload={"prompt": "original", "transcript": {"failed": True}})
+        self.client.force_login(user)
+        url = reverse("start-transcript", args=[tenant.slug, video.pk, run.pk])
+        self.assertEqual(self.client.post(url).status_code, 404)
+        membership.editor = True
+        membership.save()
+        self.assertContains(self.client.get(reverse("video", args=[tenant.slug, video.pk])), "Nur Transkript erstellen")
+        for _ in range(2):
+            self.assertContains(self.client.post(url, follow=True), "Transkription auf Bellatrix angefordert")
+        job = ProcrastinateJob.objects.get()
+        self.assertEqual((job.queue_name, job.task_name), ("omni_v2", "library.transcribe"))
+        with patch("library.media.fingerprint", return_value=("v1", 1)), \
+                patch("library.speech.extract", return_value={"segments": [{"text": "Hallo"}]}), \
+                patch("library.omni.analyze") as analyze:
+            tasks.transcribe_run(**job.args)
+            analyze.assert_not_called()
+        run.refresh_from_db()
+        self.assertTrue(run.published)
+        self.assertEqual(run.payload["prompt"], "original")
+        self.assertEqual(run.payload["transcript"]["segments"][0]["text"], "Hallo")

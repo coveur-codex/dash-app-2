@@ -10,7 +10,7 @@ from procrastinate.contrib.django.django_connector import DjangoConnector
 from procrastinate.contrib.django.models import ProcrastinateJob
 from procrastinate.jobs import Status
 
-from . import media, omni, speech
+from . import media, omni, speech, wemm
 from .models import Analysis, Chapter, Collection, Video
 from .scope import tenant_scope
 
@@ -184,7 +184,35 @@ def publish(tenant_id, run_id, result, rows):
         )
 
 
-@app.task(name="library.omni", queue="omni", retry=IO_RETRY)
+@app.task(name="library.transcribe", queue="omni_v2", retry=IO_RETRY)
+def transcribe_run(tenant_id, run_id):
+    with tenant_scope(tenant_id):
+        run = Analysis.objects.select_related("video__collection").filter(
+            pk=run_id, video__collection__tenant_id=tenant_id, video__available=True,
+            version=F("video__version"), finished_at__isnull=False,
+        ).first()
+        if not run or ((run.payload or {}).get("transcript") or {}).get("segments"):
+            return
+    source = media.source_path(run.video)
+    if media.fingerprint(source)[0] != run.version:
+        raise ValueError("Die Quelldatei wurde geändert.")
+    with omni.local_source(source) as local:
+        transcript = speech.extract(local, logger.info, silent=False)
+    if media.fingerprint(source)[0] != run.version:
+        raise ValueError("Die Quelldatei wurde geändert.")
+    with tenant_scope(tenant_id):
+        current = Analysis.objects.select_for_update().get(pk=run_id)
+        payload = current.payload or {}
+        if (payload.get("transcript") or {}).get("segments"):
+            return
+        current.payload = {**payload, "transcript": transcript}
+        current.note = current.note.removesuffix(" · Transkription fehlgeschlagen")
+        if transcript.get("failed"):
+            current.note = current.note[:210] + " · Transkription fehlgeschlagen"
+        current.save(update_fields=["payload", "note"])
+
+
+@app.task(name="library.omni", queue="omni_v2", retry=IO_RETRY)
 def analyze(tenant_id, run_id):
     with tenant_scope(tenant_id):
         run = active_run(run_id)
@@ -202,6 +230,8 @@ def analyze(tenant_id, run_id):
         with omni.local_source(source) as local:
             result = omni.analyze(local, progress, run.model, run.prompt_version)
             rows = omni.chapters(result)
+            if run.prompt_version in (omni.PROMPT_VERSION, "urlaub-schnitt-de-v1"):
+                wemm.check_german(rows)
             result["transcript"] = speech.extract(local, progress, result.get("silent_source", False))
         if media.fingerprint(source)[0] != run.version:
             raise ValueError("Datei wurde während der Analyse verändert.")
@@ -214,6 +244,7 @@ def analyze(tenant_id, run_id):
             FileNotFoundError: "Quelldatei oder WeMM-Laufzeit fehlt.",
             subprocess.TimeoutExpired: "Zeitlimit der GPU-Analyse erreicht.",
             RuntimeError: "WeMM konnte die Analyse nicht beenden. Worker-Protokoll prüfen.",
+            wemm.LanguageError: "WeMM antwortete trotz Korrektur auf Englisch. Bisherige Version bleibt aktiv.",
             ValueError: "Dateiversion, Kontextlimit oder Kapitel prüfen. Details im Worker-Protokoll.",
         }.get(type(exc), "Analyse fehlgeschlagen. Worker-Protokoll prüfen."))
         raise
@@ -287,7 +318,7 @@ def repair_previews(tenant_id, collection_id):
 @app.task(name="library.recover_stalled", queue="media")
 async def recover_stalled(timestamp):
     manager = app.job_manager
-    for queue in ("media", "omni"):
+    for queue in ("media", "omni", "omni_v2"):
         for job in await manager.get_stalled_jobs(queue=queue, seconds_since_heartbeat=120):
             if job.attempts < 3 and not job.abort_requested:
                 await manager.retry_job(job)

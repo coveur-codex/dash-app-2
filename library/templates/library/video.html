@@ -70,7 +70,7 @@
       {% if status and not latest.finished_at %}<p>Neuer Auftrag · {{ latest.model }} · {{ latest.prompt_label }} · {{ status }}{% if latest.note %} · {{ latest.note }}{% endif %}</p>{% endif %}
       {% if video.note %}<p>{{ video.note }}</p>{% endif %}
     </div>
-    {% if not secondary and panels %}{% include "library/transcript.html" with transcript=panels.0.transcript %}{% endif %}
+    {% if not secondary and panels %}{% include "library/transcript.html" with transcript=panels.0.transcript panel=panels.0 %}{% endif %}
   </div>
   <div class="{% if secondary %}version-columns{% endif %}">
     {% for panel in panels %}

@@ -102,6 +102,12 @@ Beim Update den Bellatrix-Worker beenden, auf beiden Rechnern denselben Code bez
 .\BELLATRIX-szenen.bat
 ```
 
+Beim Start zeigt das Fenster **Bellatrix v2** und bei erfolgreichem Modelltest **Whisper bereit.** Neue Aufträge nutzen die Warteschlange `omni_v2`, damit ältere Worker sie nicht mit einem fest eingebauten englischen Prompt ausführen. Die aktualisierte Batchdatei bedient auch den bisherigen Rückstand in `omni`. Alte Worker vor dem Update schließen. Bei einem manuellen Worker-Start beide Warteschlangen mit `--queues omni_v2,omni` angeben.
+
+Für bisher englische Kapitel das Video mit **Urlaub & Schnitt · Deutsch** erneut analysieren. Der deutsche Prompt verwendet deutsche Feldnamen und einen deutschen Korrekturversuch. Eine Prüfung auf typische englische Wörter in Beschreibungen kann klare Sprachabweichungen erkennen. Bei wiederholtem Fehler bleibt die letzte erfolgreiche Analyse aktiv. Die Prüfung ist keine Übersetzung und kann einzelne Fremdwörter oder kurze englische Passagen übersehen.
+
+Bei fehlendem oder fehlgeschlagenem Transkript unter **Sprachtranskript → Nur Transkript erstellen** die Tonspur für die gewählte Analyse nachverarbeiten. Das Ergebnis ergänzt diese Version. Kapitel und aktive Auswahl bleiben erhalten. Die Anzeige nach Abschluss aktualisieren.
+
 Nach der Kapitelanalyse verarbeitet faster-whisper die vollständige erste Tonspur lokal auf der CPU. Das mehrsprachige Modell `small` wird bei der ersten Nutzung von Hugging Face geladen. Für Offline-Betrieb vor dem Start `ASR_MODEL` auf ein lokales mehrsprachiges CTranslate2-Modell setzen. Der Worker braucht Zugriff auf FFmpeg. Es wird keine Tonspur an einen Transkriptionsdienst übertragen.
 
 Die Videoansicht zeigt die erkannten Passagen in Originalsprache mit Start, Ende und geschätztem Sprachkürzel. Ein Klick springt zur Stelle im Video. Bei sehr kurzen oder unsicheren Passagen wird die erkannte Hauptsprache verwendet. Hintergrundmusik, Wind, überlappende Stimmen und Sprachwechsel können zu Fehlern oder Auslassungen führen. Bei einem Fehler bleiben die neuen Kapitel verfügbar und der Auftrag weist auf das fehlende Transkript hin.

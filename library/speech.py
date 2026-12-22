@@ -1,6 +1,7 @@
 """Local speech processing on Bellatrix. No audio is sent to a service."""
 import logging
 import os
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -15,7 +16,7 @@ RATE = 16000
 def recognizer():
     from faster_whisper import WhisperModel
 
-    return WhisperModel(os.getenv("ASR_MODEL", "small"), device="cpu", compute_type="int8")
+    return WhisperModel(os.getenv("ASR_MODEL") or "small", device="cpu", compute_type="int8")
 
 
 def read_audio(source):
@@ -56,13 +57,28 @@ def assign_speakers(rows, turns):
             row["speaker"] = max(overlaps, key=overlaps.get)
 
 
+class SpeechError(RuntimeError):
+    """A message safe to display in the library."""
+
+
 def transcribe(source, progress):
     progress("Transkribiere die vollständige Tonspur")
-    audio = read_audio(source)
-    model = recognizer()
+    try:
+        audio = read_audio(source)
+    except FileNotFoundError as exc:
+        raise SpeechError("FFmpeg fehlt im Suchpfad von Bellatrix.") from exc
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise SpeechError("FFmpeg konnte die erste Tonspur nicht lesen. Tonspur und Dateizugriff prüfen.") from exc
+    try:
+        model = recognizer()
+    except ImportError as exc:
+        raise SpeechError("Whisper fehlt oder kann nicht geladen werden. requirements-worker.txt auf Bellatrix installieren.") from exc
+    except Exception as exc:
+        raise SpeechError("Whisper-Modell nicht verfügbar. Auf Bellatrix ASR_MODEL oder den Modell-Download prüfen.") from exc
     segments, info = model.transcribe(
         audio, task="transcribe", multilingual=True, vad_filter=True,
         word_timestamps=True, condition_on_previous_text=False,
+        vad_parameters={"threshold": 0.35, "min_speech_duration_ms": 100},
     )
     rows = []
     for segment in segments:
@@ -72,9 +88,13 @@ def transcribe(source, progress):
         clip = audio[round(segment.start * RATE):round(segment.end * RATE)]
         language = info.language
         if len(clip) >= RATE:
-            detected, confidence, _ = model.detect_language(audio=clip)
-            if confidence >= 0.5:
-                language = detected
+            try:
+                detected, confidence, _ = model.detect_language(audio=clip)
+                if confidence >= 0.5:
+                    language = detected
+            except Exception:
+                # Language refinement must never discard an otherwise valid transcript.
+                logger.warning("Sprachbestimmung der Passage fehlgeschlagen", exc_info=True)
         rows.append({
             "start_ms": round(segment.start * 1000), "end_ms": round(segment.end * 1000),
             "language": language, "text": text,
@@ -102,6 +122,23 @@ def extract(source, progress, silent):
         return {"silent": True}
     try:
         return transcribe(source, progress)
+    except SpeechError as exc:
+        logger.exception("Spracherkennung fehlgeschlagen")
+        return {"failed": True, "reason": str(exc)}
     except Exception:
         logger.exception("Spracherkennung fehlgeschlagen")
-        return {"failed": True}
+        return {"failed": True, "reason": "Whisper konnte die Tonspur nicht verarbeiten. Bellatrix-Protokoll prüfen."}
+
+
+if __name__ == "__main__":
+    if not shutil.which("ffmpeg"):
+        raise SystemExit("FFmpeg fehlt im Suchpfad.")
+    print("Prüfe faster-whisper und lade das lokale Sprachmodell ...", flush=True)
+    try:
+        recognizer()
+    except ImportError:
+        raise SystemExit(r"Whisper fehlt. Bitte .venv\Scripts\python.exe -m pip install -r requirements-worker.txt ausführen.")
+    except Exception:
+        logger.exception("Whisper-Modell konnte nicht geladen werden. ASR_MODEL und Modellzugriff prüfen.")
+        raise SystemExit(1)
+    print("Whisper bereit.")

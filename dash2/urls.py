@@ -17,6 +17,8 @@ urlpatterns = [
     path("t/<slug:tenant>/videos/upload/", uploads.upload, name="upload"),
     path("t/<slug:tenant>/videos/analyse/", views.bulk_analysis, name="bulk"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/", views.video_detail, name="video"),
+    path("t/<slug:tenant>/videos/<uuid:video_id>/analyse/<uuid:run_id>/transkript/",
+         views.start_transcript, name="start-transcript"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/analyse/<uuid:run_id>/aktiv/",
          views.activate_analysis, name="activate-analysis"),
     path("t/<slug:tenant>/videos/<uuid:video_id>/analyse/", views.start_analysis, name="analyze"),

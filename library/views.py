@@ -11,6 +11,7 @@ from django.core.paginator import Paginator
 from django.db.models import Exists, F, OuterRef, Q
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST, require_safe
 from procrastinate.contrib.django.models import ProcrastinateJob
 
@@ -149,9 +150,23 @@ def analysis_panel(run):
         "payload__transcript", "payload__prompt", "payload__total_seconds",
     ).get()
     return {
+        "transcript_pending": tasks.is_active(run.transcript_job_id),
         "run": run, "transcript": transcript, "prompt": prompt, "elapsed": elapsed,
         "chapters": list(run.chapters.order_by("position")),
     }
+
+
+@member_view
+@require_POST
+def start_transcript(request, membership, video_id, run_id):
+    editor(membership)
+    video = get_object_or_404(Video, pk=video_id, available=True, collection__tenant_id=membership.tenant_id)
+    run = get_object_or_404(analysis_versions(video).select_for_update(), pk=run_id, finished_at__isnull=False)
+    transcript = (run.payload or {}).get("transcript") or {}
+    if not (transcript.get("segments") or transcript.get("silent") or tasks.is_active(run.transcript_job_id)):
+        run.transcript_job_id = tasks.transcribe_run.defer(tenant_id=str(membership.tenant_id), run_id=str(run.pk))
+        run.save(update_fields=["transcript_job_id"])
+    return redirect(reverse("video", args=[membership.tenant.slug, video.pk], query={"analyse": str(run.pk)}))
 
 
 @member_view

@@ -1,8 +1,10 @@
 {% load analysis l10n %}
 <section aria-label="Sprachtranskript">
   <h2>Sprachtranskript</h2>
-  {% if transcript.failed %}
-    <p class="empty">Transkription fehlgeschlagen. Bitte das Bellatrix-Protokoll prüfen.</p>
+  {% if panel.transcript_pending %}
+    <p class="empty">Transkription auf Bellatrix angefordert. <a class="button" href="?analyse={{ panel.run.pk }}">Aktualisieren</a></p>
+  {% elif transcript.failed %}
+    <p class="empty">Transkription fehlgeschlagen. {{ transcript.reason|default:"Bitte das Bellatrix-Protokoll prüfen." }}</p>
   {% elif transcript.silent %}
     <p class="empty">Das Video hat keine Tonspur.</p>
   {% elif transcript.segments %}
@@ -19,6 +21,12 @@
   {% elif transcript %}
     <p class="empty">Keine Sprache erkannt.</p>
   {% else %}
-    <p class="empty">Noch kein Transkript. Eine neue Videoanalyse erstellt es.</p>
+    <p class="empty">Noch kein Transkript für diese Version.</p>
+  {% endif %}
+  {% if member.editor and panel.run.finished_at and not transcript.segments and not transcript.silent and not panel.transcript_pending %}
+    <form method="post" action="{% url 'start-transcript' member.tenant.slug video.pk panel.run.pk %}" class="stack">
+      {% csrf_token %}
+      <button type="submit">Nur Transkript erstellen</button>
+    </form>
   {% endif %}
 </section>
