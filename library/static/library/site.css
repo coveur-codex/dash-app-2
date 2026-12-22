@@ -132,3 +132,8 @@ select { min-width: 0; max-width: 100%; }
     .version-columns .chapter-list + .chapter-list { margin-top: 1.5rem; }
     .versions .grow { flex-basis: 100%; }
 }
+
+.queue-title { align-items: center; flex-wrap: wrap; margin-bottom: .65rem; }
+.queue-buttons { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+button.remove { color: #ffb6aa; border-color: #925047; }
+button.remove:hover { background: #572620; }

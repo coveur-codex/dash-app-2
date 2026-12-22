@@ -4,6 +4,37 @@
 <div class="heading"><h1>Aufträge</h1><a class="button" href="{% url 'jobs' member.tenant.slug %}">Aktualisieren</a></div>
 {% for message in messages %}<p class="panel" role="status">{{ message }}</p>{% endfor %}
 <section>
+  <div class="heading queue-title">
+    <h2>Warteschlange · {{ waiting_count }} wartend</h2>
+    {% if member.editor and waiting_count %}
+      <form method="post" action="{% url 'clear-jobs' member.tenant.slug %}">{% csrf_token %}
+        <button class="remove" type="submit">Alle wartenden Aufträge löschen …</button>
+      </form>
+    {% endif %}
+  </div>
+  {% for job in page %}
+    <div class="panel list-row">
+      <div>
+        {% if job.video and job.video.available %}<a class="tile-title" href="{% url 'video' member.tenant.slug job.video.pk %}">{{ job.video.name }}</a>
+        {% else %}<strong>{{ job.detail }}</strong>{% endif %}
+        <p>{{ job.label }}{% if job.run %} · {{ job.run.model }} · {{ job.run.prompt_label }}{% endif %}</p>
+        {% if job.run and job.task_name == "library.omni" %}<small class="subtle">{{ job.run.created_at|date:"d.m.Y H:i" }}{% if job.run.note %} · {{ job.run.note }}{% endif %}</small>{% endif %}
+      </div>
+      <div class="queue-buttons">
+        {% if job.status == "todo" %}
+          <span class="status">Wartet</span>
+          {% if member.editor %}
+            <form method="post" action="{% url 'remove-job' member.tenant.slug job.pk %}">{% csrf_token %}
+              <button class="remove" type="submit">Löschen</button>
+            </form>
+          {% endif %}
+        {% else %}<span class="status">Läuft</span>{% endif %}
+      </div>
+    </div>
+  {% empty %}<p class="empty">Keine laufenden oder wartenden Aufträge.</p>{% endfor %}
+  {% include "library/pagination.html" %}
+</section>
+<section>
   <h2>Videobestände</h2>
   {% for item, status in collections %}
   <div class="panel list-row">
@@ -21,13 +52,20 @@
   {% empty %}<p class="empty">Für diesen Mandanten ist kein Videobestand eingerichtet.</p>{% endfor %}
 </section>
 <section>
-  <h2>Omni-Analysen</h2>
+  <h2>Analyseverlauf</h2>
   {% for item, status in runs %}
     <div class="panel list-row">
       <div><a class="tile-title" href="{% url 'video' member.tenant.slug item.video_id %}{% if item.finished_at and item.version == item.video.version %}?analyse={{ item.pk }}{% endif %}">{{ item.video.name }}</a>
       <p class="subtle">{{ item.model }} · {{ item.prompt_label }} · {{ item.created_at|date:"d.m.Y H:i" }}{% if item.note %} · {{ item.note }}{% endif %}</p></div>
-      <span class="status">{{ status }}</span>
+      <div class="queue-buttons">
+        <span class="status">{{ status }}</span>
+        {% if member.editor %}
+          <form method="post" action="{% url 'hide-job' member.tenant.slug item.pk %}">{% csrf_token %}
+            <button type="submit">Aus Verlauf entfernen</button>
+          </form>
+        {% endif %}
+      </div>
     </div>
-  {% empty %}<p class="empty">Noch keine Analysen.</p>{% endfor %}
+  {% empty %}<p class="empty">Keine Einträge im Verlauf.</p>{% endfor %}
 </section>
 {% endblock %}

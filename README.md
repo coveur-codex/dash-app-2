@@ -17,6 +17,14 @@ Danach anmelden und in **Verwaltung** weitere Konten, Mandanten, Bestände und Z
 
 Für Zugriff aus dem Heimnetz die IP des Home-Servers in `WEB_BIND` und `DASH_ALLOWED_HOSTS` eintragen. `PORT` bestimmt den veröffentlichten Port, zum Beispiel `PORT=8080`. Nach einer Änderung `docker compose up -d` ausführen. `docker compose ps -a` zeigt den Zustand, `docker compose port web 8080` die tatsächlich veröffentlichte Adresse. Bei HTTPS über einen Reverse Proxy zusätzlich `DASH_HTTPS=1` und `DASH_CSRF_ORIGINS=https://<hostname>` setzen. Der Proxy setzt den Header `X-Forwarded-Proto`. Den Web-Port für diesen Betrieb lokal gebunden lassen.
 
+## Aufträge verwalten
+
+Unter **Aufträge** stehen laufende und wartende Aufträge des gewählten Mandanten. Mitglieder mit Bearbeitungsrechten können einzelne wartende Aufträge über **Löschen** entfernen. **Alle wartenden Aufträge löschen** zeigt vor der Bestätigung eine Übersicht nach Auftragsart und gilt für alle Seiten. Ein Sammelauftrag kann mehrere Videos umfassen.
+
+Laufende Aufträge bleiben aktiv und können weitere Aufträge erzeugen. Neu hinzugekommene Aufträge nach der Vorschau bleiben erhalten. Ein späterer Ordnerimport mit automatischer Analyse kann gelöschte Aufträge erneut anlegen. Wird ein Upload-Import entfernt, bleibt die Datei auf dem NAS und lässt sich durch erneutes Einlesen importieren.
+
+**Aus Verlauf entfernen** blendet den Eintrag für den Mandanten aus. Fertige Analysen, Kapitel und Transkripte bleiben in der Videoansicht verfügbar.
+
 ## Videoübersicht und Analyse
 
 Die Titelbilder zeigen die Laufzeit in Minuten und Sekunden, die gespeicherte Pixelauflösung, den Analysestatus der aktuellen Dateiversion und den Dynamikumfang. FFprobe liest die erste Videospur. PQ, HLG und Dolby Vision gelten als HDR. Bei fehlender oder unklarer Kennzeichnung erscheint „HDR ?“. Beim Update gibt der Migrationsdienst fehlende Metadaten an den Medien-Worker. Er ergänzt sie im Hintergrund, ohne eine KI-Analyse auszulösen.

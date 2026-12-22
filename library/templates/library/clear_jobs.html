@@ -1,0 +1,18 @@
+{% extends "library/base.html" %}
+{% load l10n %}
+{% block title %}Warteschlange leeren{% endblock %}
+{% block content %}
+<section class="panel stack">
+  <h2>Wartende Aufträge für „{{ member.tenant.name }}“ löschen?</h2>
+  <p>Die Auswahl umfasst alle Seiten und alle Mitglieder dieses Mandanten.</p>
+  <ul>{% for label, count in groups %}<li>{{ label }} · {{ count }}</li>{% endfor %}</ul>
+  <p>Videos und gespeicherte Analysen bleiben erhalten. Laufende Aufträge werden fortgesetzt und können weitere Aufträge erzeugen.</p>
+  <p>Bereits hochgeladene Dateien bleiben auf dem NAS. Nach dem Löschen eines Importauftrags kannst du den Ordner erneut einlesen.</p>
+  <form class="actions" method="post" action="{% url 'clear-jobs' member.tenant.slug %}">
+    {% csrf_token %}
+    <input type="hidden" name="through" value="{{ through|unlocalize }}">
+    <a class="button" href="{% url 'jobs' member.tenant.slug %}">Abbrechen</a>
+    <button class="remove" name="confirm" value="yes" type="submit">{% if total == 1 %}1 wartenden Auftrag{% else %}{{ total }} wartende Aufträge{% endif %} löschen</button>
+  </form>
+</section>
+{% endblock %}

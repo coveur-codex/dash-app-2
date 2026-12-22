@@ -74,6 +74,7 @@ class Analysis(models.Model):
     version = models.CharField(max_length=64)
     model = models.CharField(max_length=100)
     prompt_version = models.CharField(max_length=100)
+    hidden_from_jobs = models.BooleanField(default=False)
     transcript_job_id = models.PositiveBigIntegerField(null=True, blank=True)
     schema_version = models.PositiveSmallIntegerField(default=1)
     job_id = models.PositiveBigIntegerField(null=True, unique=True)

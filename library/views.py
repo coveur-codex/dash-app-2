@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST, require_safe
 from procrastinate.contrib.django.models import ProcrastinateJob
 
-from . import media, omni, tasks, wemm
+from . import job_queue, media, omni, tasks, wemm
 from .models import Analysis, Chapter, Collection, Membership, Video
 from .scope import tenant_scope, user_scope
 from .uploads import upload_collections
@@ -229,15 +229,70 @@ def video_detail(request, membership, video_id):
 @require_safe
 def job_list(request, membership):
     collections = list(Collection.objects.filter(tenant_id=membership.tenant_id).order_by("name"))
-    runs = list(Analysis.objects.defer("payload").filter(video__collection__tenant_id=membership.tenant_id).select_related("video").order_by("-created_at")[:100])
+    active = job_queue.active_jobs(membership.tenant_id)
+    waiting = active.filter(status="todo")
+    pagination = page(request, active.order_by("-status", "pk"))
+    job_queue.describe(list(pagination["page"]), membership.tenant_id, collections)
+    runs = list(Analysis.objects.defer("payload").filter(
+        video__collection__tenant_id=membership.tenant_id, hidden_from_jobs=False,
+    ).exclude(job_id__in=active.values("pk")).select_related("video").order_by("-created_at")[:100])
     ids = {run.job_id for run in runs if run.job_id}
     ids.update(collection.scan_job_id for collection in collections if collection.scan_job_id)
     statuses = dict(ProcrastinateJob.objects.filter(pk__in=ids).values_list("id", "status"))
     return render(request, "library/jobs.html", {
-        "member": membership, "tab": "jobs",
+        "member": membership, "tab": "jobs", **pagination, "waiting_count": waiting.count(),
         "collections": [(item, STATUSES.get(statuses.get(item.scan_job_id))) for item in collections],
         "runs": [(item, STATUSES.get(statuses.get(item.job_id), "Übernommen")) for item in runs],
     })
+
+
+@member_view
+@require_POST
+def remove_job(request, membership, job_id):
+    editor(membership)
+    if not 0 < job_id < 2**63:
+        raise Http404
+    count = job_queue.remove_waiting(membership.tenant_id, job_id=job_id)
+    messages.info(request, "Auftrag gelöscht." if count else "Dieser Auftrag wartet nicht mehr.")
+    return redirect("jobs", tenant=membership.tenant.slug)
+
+
+@member_view
+@require_POST
+def clear_jobs(request, membership):
+    editor(membership)
+    if request.POST.get("confirm") != "yes":
+        waiting = job_queue.active_jobs(membership.tenant_id).filter(status="todo")
+        through = waiting.order_by("-pk").values_list("pk", flat=True).first()
+        if through is None:
+            messages.info(request, "Keine wartenden Aufträge.")
+            return redirect("jobs", tenant=membership.tenant.slug)
+        groups = job_queue.summary(waiting.filter(pk__lte=through))
+        return render(request, "library/clear_jobs.html", {
+            "member": membership, "tab": "jobs", "through": through,
+            "groups": groups, "total": sum(count for _, count in groups),
+        })
+    try:
+        through = int(request.POST.get("through", ""))
+        if not 0 < through < 2**63:
+            raise ValueError
+    except ValueError:
+        return HttpResponseBadRequest("Ungültige Auftragsauswahl.")
+    count = job_queue.remove_waiting(membership.tenant_id, through=through)
+    messages.success(request, f"Wartende Aufträge gelöscht: {count}.")
+    return redirect("jobs", tenant=membership.tenant.slug)
+
+
+@member_view
+@require_POST
+def hide_job(request, membership, run_id):
+    editor(membership)
+    run = get_object_or_404(Analysis, pk=run_id, video__collection__tenant_id=membership.tenant_id)
+    if not tasks.is_active(run.job_id):
+        run.hidden_from_jobs = True
+        run.save(update_fields=["hidden_from_jobs"])
+        messages.info(request, "Eintrag aus dem Verlauf entfernt. Gespeicherte Ergebnisse bleiben erhalten.")
+    return redirect("jobs", tenant=membership.tenant.slug)
 
 
 @member_view

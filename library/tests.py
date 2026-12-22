@@ -789,3 +789,108 @@ class TranscriptRepairTests(TestCase):
         self.assertTrue(run.published)
         self.assertEqual(run.payload["prompt"], "original")
         self.assertEqual(run.payload["transcript"]["segments"][0]["text"], "Hallo")
+
+
+class JobRemovalTests(TestCase):
+    def setUp(self):
+        from . import tasks
+
+        self.account = get_user_model().objects.create_user(username="jobs")
+        self.tenant = Tenant.objects.create(slug="test", name="Test")
+        self.member = Membership.objects.create(user=self.account, tenant=self.tenant, editor=True)
+        self.collection = Collection.objects.create(tenant=self.tenant, name="Test", folder="clips")
+        self.video = Video.objects.create(collection=self.collection, relative_path="coast.mp4",
+                                          version="v1", size_bytes=123)
+        tasks.enqueue_analysis(self.tenant.pk, self.video)
+        self.run = self.video.analyses.get()
+        self.client.force_login(self.account)
+        self.url = "/t/test/auftraege/"
+        self.remove = f"{self.url}{self.run.job_id}/loeschen/"
+        self.clear = self.url + "leeren/"
+
+    def test_remove_single_waiting_job_and_requeue(self):
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import tasks
+
+        self.assertContains(self.client.get(self.url), self.remove)
+        self.assertEqual(self.client.get(self.remove).status_code, 405)
+        self.assertContains(self.client.post(self.remove, follow=True), "Auftrag gelöscht")
+        self.assertFalse(ProcrastinateJob.objects.filter(pk=self.run.job_id).exists())
+        self.assertFalse(self.video.analyses.exists())
+        self.assertTrue(tasks.enqueue_analysis(self.tenant.pk, self.video))
+
+    def test_clear_across_pages_protects_new_running_and_other_tenant_jobs(self):
+        from django.db import connection
+        from procrastinate.contrib.django.models import ProcrastinateJob
+        from . import tasks
+
+        def batch(tenant):
+            return tasks.queue_batch.defer(tenant_id=str(tenant.pk), ids=[], options={})
+
+        other = batch(Tenant.objects.create(slug="other"))
+        self.client.post(f"{self.url}{other}/loeschen/")
+        for _ in range(105):
+            batch(self.tenant)
+        tasks.enqueue_scan(self.tenant.pk, self.collection)
+        preview = self.client.post(self.clear)
+        self.assertContains(preview, "107 wartende Aufträge löschen")
+        self.assertEqual(ProcrastinateJob.objects.count(), 108)
+        later = batch(self.tenant)
+        # Simulate pickup between displaying the confirmation and the final POST.
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE procrastinate_jobs SET status='doing' WHERE id=%s", [self.run.job_id])
+        self.client.post(self.remove)
+        response = self.client.post(self.clear, {"confirm": "yes", "through": preview.context["through"]}, follow=True)
+        self.assertContains(response, "Wartende Aufträge gelöscht: 106")
+        self.assertCountEqual(ProcrastinateJob.objects.values_list("pk", flat=True),
+                              [self.run.job_id, later, other])
+        self.assertFalse(ProcrastinateJob.objects.get(pk=self.run.job_id).abort_requested)
+        self.collection.refresh_from_db()
+        self.assertIsNone(self.collection.scan_job_id)
+        self.assertEqual(self.video.analyses.get(), self.run)
+
+    def test_reader_cannot_delete(self):
+        self.member.editor = False
+        self.member.save()
+        self.assertNotContains(self.client.get(self.url), self.remove)
+        for url in (self.remove, self.clear, f"{self.url}verlauf/{self.run.pk}/entfernen/"):
+            self.assertEqual(self.client.post(url).status_code, 404)
+        self.assertTrue(self.video.analyses.exists())
+
+    def test_remove_from_history_preserves_results(self):
+        from django.utils import timezone
+        from .models import Analysis
+
+        archived = Analysis.objects.create(video=self.video, version="v1", finished_at=timezone.now(),
+                                           published=True, model="Altmodell", payload={"prompt": "original"})
+        url = f"{self.url}verlauf/{archived.pk}/entfernen/"
+        self.assertContains(self.client.get(self.url), "Altmodell")
+        self.assertNotContains(self.client.post(url, follow=True), "Altmodell")
+        archived.refresh_from_db()
+        self.assertTrue(archived.published)
+        self.assertEqual(archived.payload, {"prompt": "original"})
+        self.assertContains(self.client.get(f"/t/test/videos/{self.video.pk}/"), "Altmodell")
+
+    def test_removing_dependent_jobs_only_clears_their_references(self):
+        from django.utils import timezone
+        from . import tasks
+        from .models import Analysis
+
+        saved = Analysis.objects.create(video=self.video, version="v1", published=True,
+                                        payload={"chapters": ["stored"]}, finished_at=timezone.now())
+        saved.transcript_job_id = tasks.transcribe_run.defer(tenant_id=str(self.tenant.pk), run_id=str(saved.pk))
+        saved.save()
+        self.video.sdr_job_id = tasks.sdr_copy.defer(
+            tenant_id=str(self.tenant.pk), video_id=str(self.video.pk), version=self.video.version,
+        )
+        self.video.save()
+        preview = self.client.post(self.clear)
+        self.assertContains(preview, "Sprachtranskript")
+        self.assertContains(preview, "SDR-Vorschau")
+        self.client.post(self.clear, {"confirm": "yes", "through": preview.context["through"]})
+        self.video.refresh_from_db()
+        saved.refresh_from_db()
+        self.assertIsNone(self.video.sdr_job_id)
+        self.assertIsNone(saved.transcript_job_id)
+        self.assertTrue(saved.published)
+        self.assertEqual(saved.payload, {"chapters": ["stored"]})
